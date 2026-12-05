@@ -184,6 +184,14 @@ impl State {
         out
     }
 
+    /// The change's line: everything under it, the change, and everything
+    /// stacked on it. What commands act on by default.
+    pub fn line(&self, name: &str) -> BTreeSet<String> {
+        let mut out = self.phys_ancestors(name);
+        out.extend(self.subtree(name));
+        out
+    }
+
     /// The change and all of its physical descendants.
     pub fn subtree(&self, name: &str) -> BTreeSet<String> {
         let mut out = BTreeSet::from([name.to_string()]);

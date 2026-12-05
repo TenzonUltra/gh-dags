@@ -132,6 +132,16 @@ impl Sandbox {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    /// Whether git succeeds, for checks like `merge-base --is-ancestor`.
+    pub fn git_ok(&self, args: &[&str]) -> bool {
+        command("git", &self.work, self._tmp.path())
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
     pub fn git(&self, args: &[&str]) -> String {
         self.git_in(&self.work, args)
     }

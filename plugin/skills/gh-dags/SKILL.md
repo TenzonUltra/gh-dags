@@ -13,7 +13,7 @@ rebasing, pushing, and PR bookkeeping.
 ## Look before acting
 
 `gh dags view --json` prints the state. Each change has its deps, PR number,
-`head` (branch tip), `needs_restack` (a plain restack would move it), `after`
+`head` (branch tip), `needs_restack` (a restack of its line would move it), `after`
 (the change it's only ordered after, for layout), and `worktree` and `dirty`
 when another worktree has it checked out. It's easier to read reliably than
 the tree that `gh dags view` draws. A stack's `base` is `"trunk"`,
@@ -70,6 +70,11 @@ Doing these by hand to a tracked branch works against gh-dags:
   alone. `--no-restack` only records the change. With uncommitted changes in
   the current worktree they don't restack either, so run `gh dags restack`
   once it's clean.
+- `gh dags restack` acts on the current change's line: what it sits on, the
+  change, and what's stacked on it. After an amend, that's all that needs to
+  move. It doesn't move onto a newer trunk unless you pass `--trunk`, and
+  `--all` restacks every change onto the newest trunk. On the trunk itself
+  (not a change), it acts on every change.
 - `gh dags track <branch>` adopts an existing branch. If it says the deps are
   ambiguous, pass `--on`.
 

@@ -32,6 +32,9 @@ pub struct Journal {
     /// Changes left alone because a worktree has them checked out dirty.
     #[serde(default)]
     pub blocked: Vec<Blocked>,
+    /// Leave changes that sit on a trunk commit there (`Scope::no_trunk`).
+    #[serde(default)]
+    pub keep_trunk: bool,
     /// Worktrees detached from their change's branch while it moves, to put
     /// back on it: after a move, or when a stopped restack resumes or aborts.
     #[serde(default)]
@@ -210,8 +213,10 @@ pub fn sum_commit(git: &Git, members: &[String]) -> Result<Result<String, String
 pub struct Scope {
     /// Only these changes; all of them when `None`.
     pub only: Option<BTreeSet<String>>,
-    /// Leave changes that sit on trunk where they are, so only changes move
-    /// relative to each other.
+    /// Don't catch up to a newer trunk: a change on trunk whose commits start
+    /// on a trunk commit stays there, so only changes move relative to each
+    /// other. (One that sits on something else, say after a move, still
+    /// moves onto trunk.)
     pub no_trunk: bool,
 }
 
@@ -231,7 +236,6 @@ pub fn start(repo: &Repo, st: &mut State, scope: &Scope) -> Result<Outcome> {
         .topo_order()?
         .into_iter()
         .filter(|n| scope.only.as_ref().is_none_or(|only| only.contains(n)))
-        .filter(|n| !(scope.no_trunk && st.parent(n) == Some(Base::Trunk)))
         .collect();
     trunk_tip(git, st)?;
 
@@ -268,16 +272,7 @@ pub fn start(repo: &Repo, st: &mut State, scope: &Scope) -> Result<Outcome> {
         let tip = git.branch_tip(name)?;
         // The parent has the change's own commits: the same ones (below the
         // merge base), or copies of them from before the change was restacked.
-        let has_them = |onto: &str| -> Result<bool> {
-            if let Some(mb) = git.merge_base(&tip, onto)
-                && mb != fork
-                && git.is_ancestor(&fork, &mb)
-            {
-                return Ok(true);
-            }
-            Ok(!git.copies_in(onto, &fork, &tip)?.is_empty())
-        };
-        if !in_place(git, &onto, &tip, Some(&fork)) && has_them(&onto)? {
+        if !in_place(git, &onto, &tip, Some(&fork)) && holds_own(git, &onto, &fork, &tip)? {
             let why = format!(
                 "{name} can't go on {stale} yet: it still has {name}'s commits from before the \
                  layout changed; restack what's below {name} first \
@@ -314,6 +309,7 @@ pub fn start(repo: &Repo, st: &mut State, scope: &Scope) -> Result<Outcome> {
         home: git.toplevel()?,
         return_to: git.head()?,
         blocked,
+        keep_trunk: scope.no_trunk,
         detached: Vec::new(),
     };
     if journal.queue.contains(&journal.return_to) {
@@ -479,6 +475,20 @@ pub fn needs_restack(git: &Git, st: &State, parked: bool) -> Result<bool> {
 /// trunk) still has trunk in its history, but also `a`'s commits, which it
 /// must drop. Those show up as a fork point that is in the branch's history
 /// but not below `onto`.
+/// Whether `onto` already has some of `fork..tip`, the change's own commits:
+/// the same ones (below their merge base), or copies of them. Something under
+/// the change's new parent hasn't been restacked since the layout changed,
+/// and replaying onto it would drop those commits or conflict with them.
+fn holds_own(git: &Git, onto: &str, fork: &str, tip: &str) -> Result<bool> {
+    if let Some(mb) = git.merge_base(tip, onto)
+        && mb != fork
+        && git.is_ancestor(fork, &mb)
+    {
+        return Ok(true);
+    }
+    Ok(!git.copies_in(onto, fork, tip)?.is_empty())
+}
+
 pub(crate) fn in_place(git: &Git, onto: &str, tip: &str, fork: Option<&str>) -> bool {
     if !git.is_ancestor(onto, tip) {
         return false;
@@ -549,6 +559,18 @@ fn run_queue(
             .fork
             .clone()
             .filter(|f| git.resolve(f).is_some());
+        // Not catching up to trunk: a change already on a trunk commit stays.
+        let onto = match &fork {
+            Some(f)
+                if journal.keep_trunk
+                    && st.parent(&name) == Some(Base::Trunk)
+                    && git.is_ancestor(f, &onto)
+                    && git.is_ancestor(f, &tip) =>
+            {
+                f.clone()
+            }
+            _ => onto,
+        };
         if in_place(git, &onto, &tip, fork.as_deref()) {
             report.unchanged += 1;
         } else {
@@ -573,6 +595,25 @@ fn run_queue(
                     "{} is behind where {name} sits; fetch it (`git fetch {}`), then restack",
                     trunk_label(git, st),
                     st.remote
+                );
+                hold_back(&mut journal, st, name, why);
+                repo.save_journal(&journal)?;
+                continue;
+            }
+            // Something under the new parent wasn't restacked (a dirty
+            // worktree held it back, or it's outside the scope) and still has
+            // this change's commits from before the layout changed.
+            if let Some(f) = &fork
+                && holds_own(git, &onto, f, &tip)?
+            {
+                let parent = match st.parent(&name) {
+                    Some(Base::Change(p)) => p,
+                    Some(Base::Sum(ms)) => ms.join(" + "),
+                    _ => st.trunk.clone(),
+                };
+                let why = format!(
+                    "{name} can't go on {parent} yet: what's under {parent} still has {name}'s \
+                     commits from before the layout changed; restack that first"
                 );
                 hold_back(&mut journal, st, name, why);
                 repo.save_journal(&journal)?;

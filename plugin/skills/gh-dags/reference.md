@@ -20,7 +20,7 @@ Run `gh dags <command> --help` for the full text of any of these.
 | `gh dags link <change> <dep>…` | Add dependencies |
 | `gh dags unlink <change> <dep>…` | Remove dependencies; the layout stays put |
 | `gh dags move <change> --onto <change-or-trunk>` | Move a change and everything on it |
-| `gh dags restack [<change>] [--upstack \| --downstack] [--no-trunk]` | Rebase changes onto their parents, all of them unless scoped |
+| `gh dags restack [<change>] [--upstack \| --downstack \| --all] [--trunk]` | Rebase the change's line (what it's on, it, and what's on it; default: the current change) onto their parents. Other lines stay put, and so does a change on trunk unless `--trunk`. `--all`: every change, onto the newest trunk |
 | `gh dags restack --continue` / `gh dags restack --abort` | Finish or undo a restack stopped on a conflict |
 
 ## Looking and moving around

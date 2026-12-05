@@ -907,14 +907,6 @@ fn track_infers_deps_and_moves_are_validated() {
 }
 
 impl Sandbox {
-    fn git_ok(&self, args: &[&str]) -> bool {
-        command("git", &self.work, self._tmp.path())
-            .args(args)
-            .status()
-            .unwrap()
-            .success()
-    }
-
     /// Run a shell snippet in the work tree with the sandbox's environment.
     fn shell(&self, shell: &str, script: &str) -> String {
         let out = command(shell, &self.work, self._tmp.path())
@@ -1134,16 +1126,56 @@ fn restack_can_be_scoped() {
         "--no-trunk leaves trunk-based changes alone"
     );
 
-    let out = sb.ok(&["restack", "c", "--downstack"]);
+    let out = sb.ok(&["restack", "c", "--downstack", "--trunk"]);
     assert!(out.contains("restacked a, b, c"), "{out}");
     assert!(
         on_trunk("c") && !on_trunk("d"),
         "downstack of c doesn't touch d"
     );
 
-    let (ok, out) = sb.dags(&["restack", "c"]);
-    assert!(!ok && out.contains("--upstack or --downstack"), "{out}");
-    assert!(sb.ok(&["restack"]).contains("restacked d"));
+    // A change's line is the default, and stays off a newer trunk until
+    // --trunk; --all is everything.
+    assert!(sb.ok(&["restack", "d"]).contains("already in place"));
+    sb.git(&["checkout", "-q", "d"]);
+    assert!(sb.ok(&["restack"]).contains("already in place"));
+    assert!(sb.ok(&["restack", "--trunk"]).contains("restacked d"));
+    assert!(on_trunk("d"));
+    assert!(sb.ok(&["restack", "--all"]).contains("already in place"));
+}
+
+#[test]
+fn a_restack_waits_when_further_down_still_has_the_change() {
+    // main ← p ← q ← r, then p moves to the top: main ← q ← r ← p. q's
+    // worktree is dirty, so q can't move off p yet. Restacking r's upstack
+    // must not put p back on top of its own old commits.
+    let sb = Sandbox::new();
+    sb.ok(&["new", "p"]);
+    sb.commit_file("p", "1\n", "p1");
+    sb.commit_file("p", "2\n", "p2");
+    for c in ["q", "r"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, "x\n", c);
+    }
+    sb.git(&["checkout", "-q", "main"]);
+    let wq = sb.worktree("wt-q", "q");
+    fs::write(wq.work.join("q"), "dirty\n").unwrap();
+    sb.ok(&["unlink", "q", "p", "--no-restack"]);
+    sb.ok(&["move", "q", "--onto", "main", "--no-restack"]);
+    sb.ok(&["move", "p", "--onto", "r", "--no-restack"]);
+    let p = sb.tip("p");
+
+    let out = sb.ok(&["restack", "r", "--upstack"]);
+    assert!(
+        out.contains("skipped p: p can't go on r yet: what's under r still has p's commits"),
+        "{out}"
+    );
+    assert_eq!(sb.tip("p"), p);
+    assert!(!sb.work.join(".git/gh-dags/restack.json").exists());
+
+    fs::write(wq.work.join("q"), "x\n").unwrap();
+    sb.ok(&["restack", "--all"]);
+    assert_eq!(sb.own_commits("main", "q"), ["q"]);
+    assert_eq!(sb.own_commits("r", "p"), ["p1", "p2"]);
 }
 
 #[test]
@@ -1257,7 +1289,7 @@ fn layout_commands_restack_only_what_they_move() {
     assert!(out.contains("restacked c"), "{out}");
     assert_eq!((sb.tip("a"), sb.tip("x")), (a, x), "a and x stay put");
     assert_eq!(sb.own_commits("a", "c"), ["c"]);
-    let out = sb.ok(&["restack"]);
+    let out = sb.ok(&["restack", "--all"]);
     assert!(
         out.contains("restacked a, c, x") || out.contains("restacked a, x, c"),
         "{out}"
@@ -1309,18 +1341,18 @@ fn restack_never_moves_changes_onto_an_older_trunk() {
     other.commit_file("up", "up\n", "upstream work");
     other.git(&["push", "-q", "origin", "main"]);
     sb.git(&["fetch", "-q"]);
-    sb.ok(&["restack"]);
+    sb.ok(&["restack", "--all"]);
     let a = sb.tip("a");
     // The remote-tracking trunk falls behind where a sits.
     sb.git(&["update-ref", "refs/remotes/origin/main", &old]);
-    let out = sb.ok(&["restack"]);
+    let out = sb.ok(&["restack", "--all"]);
     assert!(
         out.contains("skipped a: origin/main is behind where a sits; fetch it"),
         "{out}"
     );
     assert_eq!(sb.tip("a"), a);
     sb.git(&["fetch", "-q"]);
-    assert!(sb.ok(&["restack"]).contains("already in place"));
+    assert!(sb.ok(&["restack", "--all"]).contains("already in place"));
 }
 
 #[test]
@@ -1527,7 +1559,7 @@ fn interrupt_every_step(rebase: bool) {
     {
         let (sb, wb) = interruptible(rebase);
         let before = restack_shape(&sb, &wb);
-        sb.ok(&["restack"]);
+        sb.ok(&["restack", "--all"]);
         let clean = restack_shape(&sb, &wb);
         assert!(clean.contains("c: [\"c\"] on b: true"), "{clean}");
         assert!(sb.git_ok(&["merge-base", "--is-ancestor", "origin/main", "a"]));
@@ -1539,7 +1571,7 @@ fn interrupt_every_step(rebase: bool) {
                 let abort = k % 2 == 0;
                 let (mut sb, wb) = interruptible(rebase);
                 sb.env.push(("GH_DAGS_DIE_AT".into(), k.to_string()));
-                let (ok, _) = sb.dags(&["restack"]);
+                let (ok, _) = sb.dags(&["restack", "--all"]);
                 sb.env.pop();
                 if ok {
                     // It got through without reaching the k-th git call.
@@ -1552,7 +1584,7 @@ fn interrupt_every_step(rebase: bool) {
                     (true, true) => (&before, sb.ok(&["restack", "--abort"])),
                     (true, false) => (&clean, sb.ok(&["restack", "--continue"])),
                     // Stopped before it changed anything; start over.
-                    (false, _) => (&clean, sb.ok(&["restack"])),
+                    (false, _) => (&clean, sb.ok(&["restack", "--all"])),
                 };
                 let now = restack_shape(&sb, &wb);
                 assert_eq!(
