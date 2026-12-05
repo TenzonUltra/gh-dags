@@ -45,9 +45,9 @@ mkdir -p ~/.local/share/gh/extensions/gh-dags
 ln -sf "$PWD/target/release/gh-dags" ~/.local/share/gh/extensions/gh-dags/gh-dags
 ```
 
-## With Claude
+## With Claude, Codex or Antigravity
 
-A skill teaches Claude to work through `gh dags` instead of rebasing and
+A skill teaches the agent to work through `gh dags` instead of rebasing and
 pushing by hand. Install it as a Claude Code plugin:
 
 ```bash
@@ -55,8 +55,10 @@ claude plugin install gh-dags --marketplace TenzonUltra/gh-dags
 ```
 
 Or `gh dags skill install` writes the copy that matches your gh-dags to
-`~/.claude/skills/` (`--project` for this repo's `.claude/skills/`). Each
-release also attaches `gh-dags-skill.zip`, for uploading to claude.ai.
+`~/.claude/skills/` (`--project` for this repo's `.claude/skills/`).
+`--agent codex,antigravity` installs it for those instead (or as well, with
+`claude` in the list). Each release also attaches `gh-dags-skill.zip`, for
+uploading to claude.ai.
 
 ## Use
 

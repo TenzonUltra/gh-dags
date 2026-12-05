@@ -36,11 +36,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum SkillCmd {
-    /// Write the skill that matches this version to ~/.claude/skills/gh-dags
+    /// Write the skill that matches this version where your agents look for
+    /// skills (Claude's ~/.claude/skills by default)
     Install {
-        /// Into this repository's .claude/skills instead
+        /// Into this repository instead (.claude/skills, or .agents/skills
+        /// for Codex and Antigravity)
         #[arg(long)]
         project: bool,
+        /// The agents to install it for
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "claude")]
+        agent: Vec<crate::skill::Agent>,
     },
 }
 
@@ -332,8 +337,8 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
         Some(Cmd::Skill {
-            cmd: SkillCmd::Install { project },
-        }) => return crate::skill::install(*project),
+            cmd: SkillCmd::Install { project, agent },
+        }) => return crate::skill::install(*project, agent),
         _ => {}
     }
     let repo = Repo::open(std::env::current_dir()?)?;
