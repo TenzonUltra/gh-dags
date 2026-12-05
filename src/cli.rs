@@ -894,10 +894,14 @@ fn report(outcome: Outcome) -> Result<()> {
             }
             Ok(())
         }
-        Outcome::Conflict { change, worktree } => bail!(
+        Outcome::Conflict {
+            change,
+            worktree,
+            borrowed,
+        } => bail!(
             "restack stopped on a conflict in {}. Resolve it, `git add` the files, then run \
              `gh dags restack --continue` (or `--abort` to undo everything)",
-            restack::conflict_place(&change, &worktree)
+            restack::conflict_place(&change, &worktree, &borrowed)
         ),
     }
 }

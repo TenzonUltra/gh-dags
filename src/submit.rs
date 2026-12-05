@@ -259,10 +259,14 @@ fn ensure_restacked(repo: &Repo, st: &mut State) -> Result<()> {
     if restack::needs_restack(&repo.git, st, true)? {
         match restack::start(repo, st, &restack::Scope::default())? {
             Outcome::Done(r) => restacked(r, st, "submit")?,
-            Outcome::Conflict { change, worktree } => bail!(
+            Outcome::Conflict {
+                change,
+                worktree,
+                borrowed,
+            } => bail!(
                 "restack stopped on a conflict in {}; resolve it and run \
                  `gh dags restack --continue`, then submit again",
-                restack::conflict_place(&change, &worktree)
+                restack::conflict_place(&change, &worktree, &borrowed)
             ),
         }
     }
@@ -670,9 +674,13 @@ pub fn sync(
     if restack::needs_restack(git, st, true)? {
         match restack::start(repo, st, &restack::Scope::default())? {
             Outcome::Done(r) => restacked(r, st, "sync")?,
-            Outcome::Conflict { change, worktree } => bail!(
+            Outcome::Conflict {
+                change,
+                worktree,
+                borrowed,
+            } => bail!(
                 "restack stopped on a conflict in {}; resolve it and run `gh dags restack --continue`",
-                restack::conflict_place(&change, &worktree)
+                restack::conflict_place(&change, &worktree, &borrowed)
             ),
         }
     }

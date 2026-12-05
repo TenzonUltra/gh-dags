@@ -73,6 +73,10 @@ pub struct Pending {
     /// from before, whose rebase ran on the branch itself.)
     #[serde(default)]
     pub tip: Option<String>,
+    /// The branch `worktree` had, when the change isn't checked out there
+    /// and it was borrowed for the rebase.
+    #[serde(default)]
+    pub borrowed: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -88,27 +92,49 @@ pub enum Outcome {
     Done(Report),
     /// `git rebase` stopped on a conflict in this change. `worktree` is where,
     /// when that isn't the worktree we're running in.
+    /// `borrowed`: the change isn't checked out anywhere, so the rebase
+    /// runs in a worktree that had this branch, which it gets back.
     Conflict {
         change: String,
         worktree: Option<PathBuf>,
+        borrowed: Option<String>,
     },
 }
 
 impl Outcome {
-    fn conflict(git: &Git, change: &str, dir: &std::path::Path) -> Outcome {
-        let here = git.toplevel().is_ok_and(|t| same_path(&t, dir));
+    fn conflict(git: &Git, p: &Pending) -> Outcome {
+        let here = git.toplevel().is_ok_and(|t| same_path(&t, &p.worktree));
         Outcome::Conflict {
-            change: change.to_string(),
-            worktree: (!here).then(|| dir.to_path_buf()),
+            change: p.change.clone(),
+            worktree: (!here).then(|| p.worktree.clone()),
+            borrowed: p.borrowed.clone(),
         }
     }
 }
 
-/// `"x"`, or `"x" (checked out in /path)` for a conflict in another worktree.
-pub fn conflict_place(change: &str, worktree: &Option<PathBuf>) -> String {
-    match worktree {
+/// `"x"`, or `"x" (checked out in /path)` for a conflict in another worktree,
+/// and which branch a borrowed worktree gets back.
+pub fn conflict_place(
+    change: &str,
+    worktree: &Option<PathBuf>,
+    borrowed: &Option<String>,
+) -> String {
+    let place = match worktree {
         Some(p) => format!("{change:?} (checked out in {})", p.display()),
         None => format!("{change:?}"),
+    };
+    match borrowed {
+        Some(b) => {
+            let there = match worktree {
+                Some(p) => format!("{}", p.display()),
+                None => "this worktree".into(),
+            };
+            format!(
+                "{place}, which isn't checked out anywhere, so the rebase is in {there} \
+                 ({b} is checked out there again after `--continue` or `--abort`)"
+            )
+        }
+        None => place,
     }
 }
 
@@ -318,7 +344,7 @@ pub fn resume(repo: &Repo, st: &mut State) -> Result<Outcome> {
             }
             let ok = wt.run_visible(&["rebase", "--continue"], &[("GIT_EDITOR", "true")])?;
             if !ok {
-                let outcome = Outcome::conflict(git, &p.change, &p.worktree);
+                let outcome = Outcome::conflict(git, &p);
                 journal.pending = Some(p);
                 repo.save_journal(&journal)?;
                 return Ok(outcome);
@@ -582,12 +608,16 @@ fn run_queue(
                     // worktree ends up on the result; anything else, at home.
                     // It picks on a detached HEAD, never on a branch, so
                     // stopping part-way can't commit onto another change.
+                    let borrowed = holder.is_none().then(|| journal.return_to.clone());
+                    let borrowed =
+                        borrowed.filter(|b| *b != name && git.resolve(b) != Some(b.clone()));
                     let dir = holder.unwrap_or_else(|| journal.home.clone());
                     let p = Pending {
                         change: name.clone(),
                         onto: onto.clone(),
                         worktree: dir.clone(),
                         tip: Some(tip.clone()),
+                        borrowed,
                     };
                     journal.pending = Some(p.clone());
                     repo.save(st)?;
@@ -595,7 +625,7 @@ fn run_queue(
                     let wt = Git::new(&dir);
                     wt.run(&["checkout", "--quiet", "--detach", &tip])?;
                     if !wt.run_visible(&["rebase", "--onto", &onto, &fork], &[])? {
-                        return Ok(Outcome::conflict(git, &name, &dir));
+                        return Ok(Outcome::conflict(git, &p));
                     }
                     finish_rebase(git, &p)?;
                     journal.pending = None;
