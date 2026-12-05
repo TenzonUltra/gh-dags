@@ -210,9 +210,19 @@ parent.
   `--abort` work from any worktree. A worktree with uncommitted changes (or a
   git operation in progress) holds back only its own change and what's
   stacked on it: those are skipped and named, and the rest restacks. `submit`,
-  `sync` and `land` need every change in place, so they stop there.
+  `sync` and `land` need every change they push in place, so they stop there.
 
 ## 6. GitHub projection
+
+**What `submit` covers** (#53, #55). By default the current change's line,
+with `--downstack` the change and what it sits on, with `--all` everything.
+What the changes sit on always comes along, since a PR needs its base on
+GitHub. It restacks only that, without catching up to trunk, and only that
+can stop it. GitHub stacks get planned only when their whole layout stack is
+in scope; one only partly in scope stays as it is on GitHub, its other PRs
+untouched. If a PR in scope has to move to another base, its GitHub stack has
+to be rebuilt, and when that stack also holds PRs outside the scope, `submit`
+stops and says to submit them together rather than take them apart.
 
 `submit` skips parked stacks. The order of its steps matters, because of one
 GitHub rule: **a PR is marked merged the moment its base branch contains its

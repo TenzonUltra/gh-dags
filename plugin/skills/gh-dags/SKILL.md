@@ -32,8 +32,10 @@ only if the user wants it.
 2. Commit with git as usual. Amending a lower change is fine: the next restack
    carries everything above it.
 3. `gh dags submit` restacks if needed, pushes, opens draft PRs, and groups
-   them into GitHub stacks. It pushes and opens PRs, so run it only when the
-   user wants that.
+   them into GitHub stacks, for the current change's line: what it sits on,
+   the change, and what's stacked on it. Other stacks wait for their own
+   submit (or `--all`). It pushes and opens PRs, so run it only when the user
+   wants that.
 4. `gh dags sync` after anything merged on GitHub. It absorbs merges,
    restacks, and updates PRs.
 5. `gh dags land <change>` moves the change and what it needs to the bottom
@@ -102,7 +104,8 @@ Doing these by hand to a tracked branch works against gh-dags:
     `gh dags restack`;
   - the merge it's parked on can't be built: run the `gh dags move` the
     message suggests.
-- `submit`, `sync`, and `land` stop while a change that gets a PR is skipped.
+- `submit`, `sync`, and `land` stop while a change they'd push is skipped. A
+  skipped change in another line doesn't stop them.
 - `a restack is in progress` means a stopped restack is waiting. Finish it
   with `--continue` or `--abort` before anything else.
 

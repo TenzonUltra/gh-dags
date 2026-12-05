@@ -40,7 +40,7 @@ and nothing else on stdout.
 
 | Command | What it does |
 |---|---|
-| `gh dags submit [--ready] [--take-over <changes>]` | Push, open PRs (drafts unless `--ready`), and match GitHub's stacks to the layout. `--take-over` pushes over a branch gh-dags didn't push, or one that diverged, and adopts its open PR |
+| `gh dags submit [<change>] [--downstack \| --all] [--ready] [--take-over <changes>]` | Push the change's line (default: the current change), open PRs (drafts unless `--ready`), and match GitHub's stacks to the layout. `--downstack` leaves out what's stacked on the change; `--all` is every change. `--take-over` pushes over a branch gh-dags didn't push, or one that diverged, and adopts its open PR |
 | `gh dags sync [--delete-merged]` | Absorb merges, take GitHub's rebases, restack, and update PRs. `--delete-merged` then deletes landed branches here and on GitHub (default: `git config gh-dags.deleteMerged`) |
 | `gh dags land <change> [--method squash\|merge\|rebase] [--local] [--delete-merged]` | Move a change and what it needs to the bottom, then merge them. If that means reordering or pushing first, it does that and asks for a second run once CI is green. `--local` only reorders |
 

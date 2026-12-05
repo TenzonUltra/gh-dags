@@ -23,7 +23,7 @@ fn submit_land_and_sync_against_a_fake_github() {
     sb.commit_file("d", "d\n", "Add d");
     // Layout: main ← a ← b ← c, plus a spur d on a.
 
-    let out = sb.ok(&["submit"]);
+    let out = sb.ok(&["submit", "--all"]);
     for line in [
         "opened #1 a → main",
         "opened #2 b → a",
@@ -53,7 +53,7 @@ fn submit_land_and_sync_against_a_fake_github() {
     assert_eq!(sb.stack(1), [1, 2, 3]);
 
     let calls = sb.github()["calls"].as_array().unwrap().len();
-    let out = sb.ok(&["submit"]);
+    let out = sb.ok(&["submit", "--all"]);
     assert!(
         !out.contains("pushed") && !out.contains("opened") && !out.contains("stack #"),
         "{out}"
@@ -222,7 +222,7 @@ fn a_sum_that_cant_be_built_holds_back_only_its_parked_changes() {
     assert!(!sb.work.join(".git/gh-dags/restack.json").exists());
 
     // a and b still get PRs, and submit says why c doesn't.
-    let out = sb.ok(&["submit"]);
+    let out = sb.ok(&["submit", "--all"]);
     for line in [
         "opened #1 a → main",
         "opened #2 b → main",
@@ -1399,7 +1399,7 @@ fn landed_branches_are_deleted_once_nothing_is_based_on_them() {
     sb.git(&["checkout", "-q", "a"]);
     sb.ok(&["new", "s"]);
     sb.commit_file("s", "s\n", "Add s");
-    sb.ok(&["submit"]);
+    sb.ok(&["submit", "--all"]);
     let gone = |b: &str| {
         sb.git(&["branch", "--list", b]).is_empty()
             && sb
@@ -1721,6 +1721,57 @@ fn force_pushes_say_they_are_a_stacked_rebase() {
 }
 
 #[test]
+fn submit_pushes_only_the_line_and_only_the_line_can_block_it() {
+    // Two stacks, main ← a1 ← a2 and main ← b1 ← b2, all with PRs.
+    let sb = Sandbox::new();
+    for (base, cs) in [("main", ["a1", "a2"]), ("main", ["b1", "b2"])] {
+        sb.git(&["checkout", "-q", base]);
+        for c in cs {
+            sb.ok(&["new", c]);
+            sb.commit_file(c, &format!("{c}\n"), c);
+        }
+    }
+    sb.ok(&["submit", "--all"]);
+    let a2_pushed = sb.tip("origin/a2");
+
+    // a1 is amended and a2's worktree has work in progress, so a2 can't be
+    // restacked (#53's 11-09 report).
+    sb.git(&["checkout", "-q", "a1"]);
+    sb.commit_file("a1", "a1 fixed\n", "a1 fix");
+    sb.git(&["checkout", "-q", "main"]);
+    let wa = sb.worktree("wt-a2", "a2");
+    fs::write(wa.work.join("a2"), "wip\n").unwrap();
+
+    // A fix low in the other stack: submitting from b1 pushes b1's line.
+    sb.git(&["checkout", "-q", "b1"]);
+    sb.commit_file("b1", "b1 fixed\n", "b1 fix");
+    let out = sb.ok(&["submit"]);
+    assert!(
+        out.contains("restacked b2") && out.contains("pushed b1, b2"),
+        "{out}"
+    );
+    assert!(!out.contains("a1") && !out.contains("a2"), "{out}");
+    assert_eq!(sb.tip("b2"), sb.tip("origin/b2"));
+    assert_eq!(
+        sb.tip("origin/a2"),
+        a2_pushed,
+        "the other stack stays as it was"
+    );
+
+    // Every change: that has to wait for a2.
+    let (ok, out) = sb.dags(&["submit", "--all"]);
+    assert!(!ok && out.contains("a2"), "{out}");
+
+    // --downstack: b1 without what's on it.
+    sb.commit_file("b1", "b1 fixed again\n", "b1 fix 2");
+    let b2 = sb.tip("b2");
+    let out = sb.ok(&["submit", "b1", "--downstack"]);
+    assert!(out.contains("pushed b1") && !out.contains("b2"), "{out}");
+    assert_eq!(sb.tip("b2"), b2, "b2 waits for its own submit");
+    assert_eq!(sb.tip("b1"), sb.tip("origin/b1"));
+}
+
+#[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();
     forked(&sb);
@@ -1898,7 +1949,7 @@ fn import_rebuilds_the_dag_in_another_clone() {
     a.ok(&["new", "docs"]);
     a.commit_file("docs", "x\n", "docs");
     // main ← auth ← tests, theme ← login a spur on auth, docs alone.
-    a.ok(&["submit"]);
+    a.ok(&["submit", "--all"]);
 
     let b = a.another_clone("work2");
     let out = b.ok(&["import", "--all"]);
@@ -1931,7 +1982,7 @@ fn import_rebuilds_the_dag_in_another_clone() {
     b.git(&["checkout", "-q", "auth"]);
     b.commit_file("auth", "y\n", "auth v2");
     assert!(b.ok(&["restack"]).contains("restacked"));
-    let out = b.ok(&["submit"]);
+    let out = b.ok(&["submit", "--all"]);
     assert!(out.contains("pushed auth"), "{out}");
     assert!(b.github().get("implicitly_merged").is_none());
 }

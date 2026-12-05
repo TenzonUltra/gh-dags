@@ -449,9 +449,16 @@ pub fn abort(repo: &Repo, st: &mut State) -> Result<()> {
 /// Whether any change isn't sitting on its parent's current tip, counting
 /// parked changes only when `parked` (a sum that can't be built counts as
 /// needing a restack, which then says so).
-pub fn needs_restack(git: &Git, st: &State, parked: bool) -> Result<bool> {
+pub fn needs_restack(git: &Git, st: &State, scope: &Scope, parked: bool) -> Result<bool> {
     for name in st.topo_order()? {
         if !parked && st.is_parked(&name) {
+            continue;
+        }
+        if scope
+            .only
+            .as_ref()
+            .is_some_and(|only| !only.contains(&name))
+        {
             continue;
         }
         let Ok(onto) = onto(git, st, &name)? else {
@@ -463,6 +470,8 @@ pub fn needs_restack(git: &Git, st: &State, parked: bool) -> Result<bool> {
             .fork
             .clone()
             .filter(|f| git.resolve(f).is_some());
+        let onto = stays_on_trunk(git, st, scope.no_trunk, &name, &onto, &tip, fork.as_deref())
+            .unwrap_or(onto);
         if !in_place(git, &onto, &tip, fork.as_deref()) {
             return Ok(true);
         }
@@ -470,11 +479,25 @@ pub fn needs_restack(git: &Git, st: &State, parked: bool) -> Result<bool> {
     Ok(false)
 }
 
-/// Whether the branch's own commits already sit directly on `onto`. Having
-/// `onto` in its history isn't enough: a change moved down (off `a`, onto
-/// trunk) still has trunk in its history, but also `a`'s commits, which it
-/// must drop. Those show up as a fork point that is in the branch's history
-/// but not below `onto`.
+/// Not catching up to trunk (`keep`): the trunk commit a change on trunk
+/// already sits on, where it stays.
+fn stays_on_trunk(
+    git: &Git,
+    st: &State,
+    keep: bool,
+    name: &str,
+    trunk: &str,
+    tip: &str,
+    fork: Option<&str>,
+) -> Option<String> {
+    let f = fork?;
+    (keep
+        && st.parent(name) == Some(Base::Trunk)
+        && git.is_ancestor(f, trunk)
+        && git.is_ancestor(f, tip))
+    .then(|| f.to_string())
+}
+
 /// Whether `onto` already has some of `fork..tip`, the change's own commits:
 /// the same ones (below their merge base), or copies of them. Something under
 /// the change's new parent hasn't been restacked since the layout changed,
@@ -489,6 +512,11 @@ fn holds_own(git: &Git, onto: &str, fork: &str, tip: &str) -> Result<bool> {
     Ok(!git.copies_in(onto, fork, tip)?.is_empty())
 }
 
+/// Whether the branch's own commits already sit directly on `onto`. Having
+/// `onto` in its history isn't enough: a change moved down (off `a`, onto
+/// trunk) still has trunk in its history, but also `a`'s commits, which it
+/// must drop. Those show up as a fork point that is in the branch's history
+/// but not below `onto`.
 pub(crate) fn in_place(git: &Git, onto: &str, tip: &str, fork: Option<&str>) -> bool {
     if !git.is_ancestor(onto, tip) {
         return false;
@@ -559,18 +587,16 @@ fn run_queue(
             .fork
             .clone()
             .filter(|f| git.resolve(f).is_some());
-        // Not catching up to trunk: a change already on a trunk commit stays.
-        let onto = match &fork {
-            Some(f)
-                if journal.keep_trunk
-                    && st.parent(&name) == Some(Base::Trunk)
-                    && git.is_ancestor(f, &onto)
-                    && git.is_ancestor(f, &tip) =>
-            {
-                f.clone()
-            }
-            _ => onto,
-        };
+        let onto = stays_on_trunk(
+            git,
+            st,
+            journal.keep_trunk,
+            &name,
+            &onto,
+            &tip,
+            fork.as_deref(),
+        )
+        .unwrap_or(onto);
         if in_place(git, &onto, &tip, fork.as_deref()) {
             report.unchanged += 1;
         } else {

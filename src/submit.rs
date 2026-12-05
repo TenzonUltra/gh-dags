@@ -28,6 +28,15 @@ pub struct Opts {
     pub create: bool,
     /// Push these over the remote whatever's there (leased on its tip).
     pub take_over: Vec<String>,
+    /// Only these changes (a line, or half of one), lazily: no catching up to
+    /// trunk, and nothing outside can block. Every change when `None`.
+    pub scope: Option<BTreeSet<String>>,
+}
+
+impl Opts {
+    fn covers(&self, name: &str) -> bool {
+        self.scope.as_ref().is_none_or(|s| s.contains(name))
+    }
 }
 
 /// What one layout stack should look like on GitHub.
@@ -174,10 +183,18 @@ fn base_branch(st: &State, name: &str) -> String {
 }
 
 /// Each submittable layout stack, as the run of its changes that have PRs.
-fn desired_stacks(st: &State) -> Vec<Desired> {
+/// What each layout stack in `scope` should look like on GitHub (every stack
+/// when `None`). A stack only partly in scope stays as it is there: the rest
+/// of it isn't being pushed.
+fn desired_stacks(st: &State, scope: &Option<BTreeSet<String>>) -> Vec<Desired> {
     let mut out = Vec::new();
     for (si, s) in st.stacks.iter().enumerate() {
         if st.is_parked(&s.changes[0]) {
+            continue;
+        }
+        if let Some(only) = scope
+            && !s.changes.iter().all(|c| only.contains(c))
+        {
             continue;
         }
         let prs: Vec<u64> = s.changes.iter().map_while(|c| st.changes[c].pr).collect();
@@ -215,10 +232,10 @@ fn restacked(r: restack::Report, st: &State, what: &str) -> Result<()> {
 }
 
 /// Parked changes don't get PRs. Say so, rather than skip them silently.
-fn say_what_stays_local(st: &State) -> Result<()> {
+fn say_what_stays_local(st: &State, opts: &Opts) -> Result<()> {
     // Each parked change under the sum nearest below it.
     let mut groups: Vec<(Vec<String>, Vec<String>)> = Vec::new();
-    for name in st.topo_order()? {
+    for name in st.topo_order()?.into_iter().filter(|n| opts.covers(n)) {
         let mut at = name.clone();
         let ms = loop {
             match st.parent(&at) {
@@ -255,9 +272,14 @@ fn say_what_stays_local(st: &State) -> Result<()> {
     Ok(())
 }
 
-fn ensure_restacked(repo: &Repo, st: &mut State) -> Result<()> {
-    if restack::needs_restack(&repo.git, st, true)? {
-        match restack::start(repo, st, &restack::Scope::default())? {
+fn ensure_restacked(repo: &Repo, st: &mut State, opts: &Opts) -> Result<()> {
+    // A line catches up to trunk only through `sync`; everything does.
+    let scope = restack::Scope {
+        only: opts.scope.clone(),
+        no_trunk: opts.scope.is_some(),
+    };
+    if restack::needs_restack(&repo.git, st, &scope, true)? {
+        match restack::start(repo, st, &scope)? {
             Outcome::Done(r) => restacked(r, st, "submit")?,
             Outcome::Conflict {
                 change,
@@ -275,14 +297,14 @@ fn ensure_restacked(repo: &Repo, st: &mut State) -> Result<()> {
 
 pub fn submit(repo: &Repo, st: &mut State, gh: &Gh, opts: Opts, style: &Style) -> Result<()> {
     let git = &repo.git;
-    ensure_restacked(repo, st)?;
+    ensure_restacked(repo, st, &opts)?;
     if opts.create {
-        say_what_stays_local(st)?;
+        say_what_stays_local(st, &opts)?;
     }
     let order: Vec<String> = st
         .topo_order()?
         .into_iter()
-        .filter(|c| !st.is_parked(c))
+        .filter(|c| !st.is_parked(c) && opts.covers(c))
         .collect();
     if order.is_empty() {
         println!("nothing to submit");
@@ -376,9 +398,26 @@ pub fn submit(repo: &Repo, st: &mut State, gh: &Gh, opts: Opts, style: &Style) -
         }
     }
     let remote = gh.stacks()?;
-    let mut unstack = plan_stacks(&desired_stacks(st), &remote).unstack;
-    for (_, n, _, _) in &moving {
+    let mut unstack = plan_stacks(&desired_stacks(st, &opts.scope), &remote).unstack;
+    for (name, n, _, base) in &moving {
         if let Some(r) = remote.iter().find(|r| r.prs.contains(&(*n, true))) {
+            // Rebuilding it would take PRs this submit leaves alone.
+            let left_out: Vec<String> = st
+                .changes
+                .iter()
+                .filter(|(c, ch)| {
+                    !opts.covers(c) && ch.pr.is_some_and(|p| r.prs.contains(&(p, true)))
+                })
+                .map(|(c, _)| c.clone())
+                .collect();
+            if !left_out.is_empty() {
+                bail!(
+                    "#{n} ({name}) moves to {base}, so its GitHub stack has to be rebuilt, and \
+                     that stack also has {}, which this submit leaves out; submit them \
+                     together (`gh dags submit --all`)",
+                    left_out.join(", ")
+                );
+            }
             unstack.insert(r.number);
         }
     }
@@ -455,7 +494,7 @@ pub fn submit(repo: &Repo, st: &mut State, gh: &Gh, opts: Opts, style: &Style) -
     }
 
     // 7. Stacks: create or append. Anything that had to be dissolved already was.
-    let plan = plan_stacks(&desired_stacks(st), &gh.stacks()?);
+    let plan = plan_stacks(&desired_stacks(st, &opts.scope), &gh.stacks()?);
     for number in &plan.unstack {
         gh.unstack(*number)?;
     }
@@ -671,7 +710,7 @@ pub fn sync(
         );
     }
 
-    if restack::needs_restack(git, st, true)? {
+    if restack::needs_restack(git, st, &restack::Scope::default(), true)? {
         match restack::start(repo, st, &restack::Scope::default())? {
             Outcome::Done(r) => restacked(r, st, "sync")?,
             Outcome::Conflict {
@@ -693,6 +732,7 @@ pub fn sync(
                 ready: false,
                 create: false,
                 take_over: Vec::new(),
+                scope: None,
             },
             style,
         )?;
@@ -949,6 +989,7 @@ pub fn land(
                 ready: false,
                 create: true,
                 take_over: Vec::new(),
+                scope: Some(st.line(change)),
             },
             style,
         )?;
@@ -963,7 +1004,11 @@ pub fn land(
     let (si, pos) = st.locate(change).unwrap();
     let prefix = st.stacks[si].changes[..=pos].to_vec();
     // Parked changes aren't merged, so they don't hold the merge up.
-    let mut current = !restack::needs_restack(&repo.git, st, false)?;
+    let line = restack::Scope {
+        only: Some(st.line(change)),
+        no_trunk: true,
+    };
+    let mut current = !restack::needs_restack(&repo.git, st, &line, false)?;
     for c in &prefix {
         let tip = repo.git.branch_tip(c)?;
         let ch = &st.changes[c];
@@ -978,6 +1023,7 @@ pub fn land(
                 ready: false,
                 create: true,
                 take_over: Vec::new(),
+                scope: Some(st.line(change)),
             },
             style,
         )?;
