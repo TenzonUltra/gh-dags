@@ -636,13 +636,9 @@ pub fn sync(
             held.push(why);
             continue;
         }
-        worktree::move_branch(git, &name, &remote, &local)?;
         let onto = restack::parent_tip(git, st, &name)?;
-        let fork = if git.is_ancestor(&onto, &remote) {
-            Some(onto)
-        } else {
-            git.merge_base(&remote, &onto)
-        };
+        let fork = adopted_fork(git, st, &name, &local, &remote, &onto)?;
+        worktree::move_branch(git, &name, &remote, &local)?;
         let c = st.change_mut(&name)?;
         c.fork = fork;
         c.pushed = Some(remote);
@@ -849,6 +845,36 @@ fn reconcile(
         "; to keep only yours: `gh dags submit --take-over {name}`"
     ));
     Ok(Reconciled::Diverged(why))
+}
+
+/// Where the change's own commits start in `remote`, GitHub's version of it
+/// that replaces `local`. On the parent's tip here if it's there; otherwise
+/// GitHub moved them, so they're as many commits as start at the fork here,
+/// with the same patches. A merge base with the parent would reach back
+/// past commits the parent replaced here (an amend, a squash merge), and the
+/// next restack would replay them.
+fn adopted_fork(
+    git: &Git,
+    st: &State,
+    name: &str,
+    local: &str,
+    remote: &str,
+    onto: &str,
+) -> Result<Option<String>> {
+    if git.is_ancestor(onto, remote) {
+        return Ok(Some(onto.to_string()));
+    }
+    if let Some(fork) = st.changes[name].fork.as_deref()
+        && git.is_ancestor(fork, local)
+    {
+        let ours = git.patches(fork, local)?;
+        if let Some(below) = git.resolve(&format!("{remote}~{}", ours.len()))
+            && git.patches(&below, remote)? == ours
+        {
+            return Ok(Some(below));
+        }
+    }
+    Ok(git.merge_base(remote, onto))
 }
 
 fn fast_forward_trunk(repo: &Repo, st: &State, merged: &[String]) -> Result<()> {

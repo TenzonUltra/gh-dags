@@ -297,6 +297,14 @@ When both sides changed, `sync` compares the commits, not just the hashes:
 - **Otherwise** each side has something the other lacks. Stop, and say how
   many commits are on each side, and how to put yours on GitHub's.
 
+When `sync` takes GitHub's version, the change's fork moves to where its own
+commits start there: on the parent's tip here if GitHub's version sits on it,
+otherwise below as many commits as the change has here, provided they're the
+same patches. A merge base with the parent would be wrong when the parent
+changed here and GitHub hasn't seen it (an amend not pushed yet): it reaches
+back past the merged PR and the parent's old commits, and the next restack
+replays them onto their replacements (#50).
+
 Adopting a tip, and fast-forwarding the local trunk, happen in whichever
 worktree has that branch checked out, the same way restack moves it (§5). A
 worktree with uncommitted changes keeps its branch: an adoption then stops

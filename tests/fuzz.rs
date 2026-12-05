@@ -121,6 +121,9 @@ struct World {
     /// Rolls for `--delete-merged`, apart from `rng` so the rest of the
     /// GitHub fuzz draws the same actions as ever.
     deletes: Rng,
+    /// Rolls for changing a change with others on it before a land, apart
+    /// from `rng` for the same reason.
+    inner: Rng,
 }
 
 impl World {
@@ -145,6 +148,7 @@ impl World {
             conflicts_elsewhere: 0,
             unlanded: BTreeSet::new(),
             deletes: Rng(seed ^ 0xd1b5_4a32_d192_ed03),
+            inner: Rng(seed ^ 0x8cb9_2ba7_2f3d_8dd7),
         }
     }
 
@@ -1070,6 +1074,9 @@ struct GithubCoverage {
     /// because they had commits that didn't land.
     deleted: usize,
     kept_unlanded: usize,
+    /// Changes with others on them, changed and restacked here (not pushed)
+    /// before a land, so sync meets GitHub's rebases of what's on them.
+    restacked_above: usize,
     /// Flagged lands where an open PR outside the merged PRs' GitHub stack
     /// was based on a branch that landed, so sync had to retarget it before
     /// the branch went.
@@ -1328,16 +1335,35 @@ impl World {
             }
             let st = self.state();
             let (si, pos) = st.locate(&c).unwrap();
-            let above: Vec<String> = st.stacks[si].changes[pos + 1..]
+            // Usually a leaf. Sometimes a change with others on it, which
+            // are then restacked here: GitHub's rebases of those meet local
+            // ones on a parent GitHub hasn't seen (#50).
+            let inner = self.inner.below(2) == 0;
+            let with_pr: Vec<String> = st.stacks[si].changes[pos + 1..]
                 .iter()
-                .filter(|n| st.children(n).is_empty() && st.changes[*n].pr.is_some())
+                .filter(|n| st.changes[*n].pr.is_some())
                 .cloned()
                 .collect();
+            let (inners, leaves): (Vec<String>, Vec<String>) = with_pr
+                .into_iter()
+                .partition(|n| !st.children(n).is_empty());
+            let above = if inner && !inners.is_empty() {
+                inners
+            } else {
+                leaves
+            };
             if let Some(leaf) = self.rng.pick(&above).cloned() {
                 if self.rng.below(2) == 0 && !self.m.own[&leaf].is_empty() {
                     self.amend(&leaf);
                 } else {
                     self.commit(&leaf);
+                }
+                if !self.state().children(&leaf).is_empty() {
+                    let (ok, out) = self.dags(&["restack"]);
+                    if !ok {
+                        self.fail(&format!("restack failed:\n{out}"));
+                    }
+                    cov.restacked_above += 1;
                 }
             }
         }
@@ -1574,6 +1600,7 @@ fn github(seeds: Vec<u64>, rounds: usize) {
         t.deleted += c.deleted;
         t.kept_unlanded += c.kept_unlanded;
         t.based_on_deleted += c.based_on_deleted;
+        t.restacked_above += c.restacked_above;
         t
     });
     eprintln!("github coverage: {total:?}");
@@ -1584,6 +1611,7 @@ fn github(seeds: Vec<u64>, rounds: usize) {
         );
         assert!(total.inserted >= 1 && total.kept >= 1, "{total:?}");
         assert!(total.deleted >= 1 && total.kept_unlanded >= 1, "{total:?}");
+        assert!(total.restacked_above >= 1, "{total:?}");
     }
 }
 

@@ -711,6 +711,95 @@ fn sync_keeps_an_amend_when_github_only_rebased_it() {
 }
 
 #[test]
+fn sync_keeps_what_sits_on_an_amend_on_the_amend() {
+    // main ← a ← f ← g. f is amended here and g restacked onto it, neither
+    // pushed; then a squash-merges and GitHub rebases the pushed f and g.
+    let sb = Sandbox::new();
+    for c in ["a", "f", "g"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), &format!("Add {c}"));
+    }
+    sb.ok(&["submit"]);
+    sb.git(&["checkout", "-q", "f"]);
+    fs::write(sb.work.join("f"), "f, amended\n").unwrap();
+    sb.git(&["commit", "-q", "-am", "Add f, amended", "--amend"]);
+    sb.ok(&["restack"]);
+    assert_eq!(sb.own_commits("f", "g"), ["Add g"]);
+
+    let out = sb.ok(&["land", "a", "--method", "squash"]);
+    assert!(out.contains("in sync"), "{out}");
+    assert_eq!(sb.own_commits("origin/main", "f"), ["Add f, amended"]);
+    assert_eq!(sb.own_commits("f", "g"), ["Add g"]);
+    assert!(sb.git_ok(&["merge-base", "--is-ancestor", "f", "g"]));
+    assert_eq!(sb.show("g", "f"), "f, amended");
+    assert_eq!(sb.tip("g"), sb.tip("origin/g"));
+
+    // a merges on GitHub's website while f is amended here and g isn't
+    // restacked yet, so g is still what was pushed: sync takes GitHub's
+    // rebase of g, whose own commit starts on GitHub's f, not back past a.
+    let sb = Sandbox::new();
+    for c in ["a", "f", "g"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), &format!("Add {c}"));
+    }
+    sb.ok(&["submit", "--ready"]);
+    sb.git(&["checkout", "-q", "f"]);
+    fs::write(sb.work.join("f"), "f, amended\n").unwrap();
+    sb.git(&["commit", "-q", "-am", "Add f, amended", "--amend"]);
+    sb.git(&["checkout", "-q", "a"]);
+    let merged = command("gh", &sb.work, sb._tmp.path())
+        .args([
+            "api",
+            "--method",
+            "PUT",
+            "repos/acme/widgets/pulls/1/merge-async",
+        ])
+        .output()
+        .unwrap();
+    assert!(merged.status.success());
+    let out = sb.ok(&["sync"]);
+    assert!(
+        out.contains("took g from origin (it changed on GitHub)"),
+        "{out}"
+    );
+    assert_eq!(sb.own_commits("f", "g"), ["Add g"]);
+    assert_eq!(sb.show("g", "f"), "f, amended");
+
+    // Report 1's shape: main ← a ← b ← c ← d ← e, with b and d amended and
+    // the rest restacked here since the last push.
+    let sb = Sandbox::new();
+    for c in ["a", "b", "c", "d", "e"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), &format!("Add {c}"));
+    }
+    sb.ok(&["submit"]);
+    for c in ["b", "d"] {
+        sb.git(&["checkout", "-q", c]);
+        fs::write(sb.work.join(c), format!("{c}, amended\n")).unwrap();
+        sb.git(&[
+            "commit",
+            "-q",
+            "-am",
+            &format!("Add {c}, amended"),
+            "--amend",
+        ]);
+        sb.ok(&["restack"]);
+    }
+    sb.git(&["checkout", "-q", "e"]);
+    let out = sb.ok(&["land", "a", "--method", "squash"]);
+    assert!(out.contains("in sync"), "{out}");
+    for (parent, c, own) in [
+        ("origin/main", "b", "Add b, amended"),
+        ("b", "c", "Add c"),
+        ("c", "d", "Add d, amended"),
+        ("d", "e", "Add e"),
+    ] {
+        assert_eq!(sb.own_commits(parent, c), [own], "{c}");
+        assert_eq!(sb.tip(c), sb.tip(&format!("origin/{c}")), "{c} pushed");
+    }
+}
+
+#[test]
 fn submit_takes_over_a_branch_gh_dags_never_pushed() {
     use std::io::Write;
     let sb = Sandbox::new();
