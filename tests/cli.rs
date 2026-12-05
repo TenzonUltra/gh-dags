@@ -1383,6 +1383,136 @@ fn a_stack_whose_top_pr_was_closed_is_rebuilt_to_grow() {
     assert_eq!(sb.stack(2), [1, 2, 4]);
 }
 
+/// main ← a ← b ← c with main moved on, this worktree on c and b checked out
+/// in another; returns that worktree. `rebase`: take the `git rebase` path.
+fn interruptible(rebase: bool) -> (Sandbox, Sandbox) {
+    let mut sb = Sandbox::new();
+    if rebase {
+        sb.env.push(("GH_DAGS_NO_REPLAY".into(), "1".into()));
+    }
+    for c in ["a", "b", "c"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), c);
+    }
+    sb.git(&["checkout", "-q", "main"]);
+    sb.commit_file("m", "m\n", "m");
+    sb.git(&["push", "-q", "origin", "main"]);
+    sb.git(&["checkout", "-q", "c"]);
+    let wb = sb.worktree("wt-b", "b");
+    (sb, wb)
+}
+
+/// Where everything stands: each change's own commits and that it sits on its
+/// parent, which branch each worktree has, whether it's clean, and whether a
+/// restack is still in progress.
+fn restack_shape(sb: &Sandbox, wb: &Sandbox) -> String {
+    let mut out = String::new();
+    for (parent, c) in [("main", "a"), ("a", "b"), ("b", "c")] {
+        let on = sb.git_ok(&["merge-base", "--is-ancestor", parent, c]);
+        out += &format!("{c}: {:?} on {parent}: {on}\n", sb.own_commits(parent, c));
+    }
+    for (name, w) in [("here", sb), ("wt-b", wb)] {
+        out += &format!("{name}: {} {:?}\n", w.branch(), w.status());
+    }
+    out += &format!(
+        "journal: {}",
+        sb.work.join(".git/gh-dags/restack.json").exists()
+    );
+    out
+}
+
+#[test]
+fn restack_recovers_from_an_interrupt_at_every_step_of_a_rebase() {
+    interrupt_every_step(true);
+}
+
+#[test]
+fn restack_recovers_from_an_interrupt_at_every_step_of_a_replay() {
+    interrupt_every_step(false);
+}
+
+/// Stop `restack` before each of its git calls in turn, then `--continue`
+/// (it has to end as an uninterrupted run would) or, every other call,
+/// `--abort` (everything back as it was).
+fn interrupt_every_step(rebase: bool) {
+    {
+        let (sb, wb) = interruptible(rebase);
+        let before = restack_shape(&sb, &wb);
+        sb.ok(&["restack"]);
+        let clean = restack_shape(&sb, &wb);
+        assert!(clean.contains("c: [\"c\"] on b: true"), "{clean}");
+        assert!(sb.git_ok(&["merge-base", "--is-ancestor", "origin/main", "a"]));
+        assert_ne!(clean, before, "the restack moves the stack");
+
+        let mut stopped = 0;
+        'k: for k in 1.. {
+            {
+                let abort = k % 2 == 0;
+                let (mut sb, wb) = interruptible(rebase);
+                sb.env.push(("GH_DAGS_DIE_AT".into(), k.to_string()));
+                let (ok, _) = sb.dags(&["restack"]);
+                sb.env.pop();
+                if ok {
+                    // It got through without reaching the k-th git call.
+                    assert_eq!(restack_shape(&sb, &wb), clean);
+                    break 'k;
+                }
+                let journal = sb.work.join(".git/gh-dags/restack.json").exists();
+                stopped += usize::from(journal);
+                let (want, out) = match (journal, abort) {
+                    (true, true) => (&before, sb.ok(&["restack", "--abort"])),
+                    (true, false) => (&clean, sb.ok(&["restack", "--continue"])),
+                    // Stopped before it changed anything; start over.
+                    (false, _) => (&clean, sb.ok(&["restack"])),
+                };
+                let now = restack_shape(&sb, &wb);
+                assert_eq!(
+                    &now, want,
+                    "rebase {rebase}, interrupted before git call {k}, abort {abort}:\n{out}"
+                );
+            }
+        }
+        // Most interrupts land mid-restack, with something to continue or undo.
+        assert!(
+            stopped >= 20,
+            "rebase {rebase}: only {stopped} stopped mid-restack"
+        );
+    }
+}
+
+#[test]
+fn continue_refuses_a_stopped_rebase_left_on_another_branch() {
+    let mut sb = Sandbox::new();
+    sb.env.push(("GH_DAGS_NO_REPLAY".into(), "1".into()));
+    for c in ["a", "b", "c"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), c);
+    }
+    // Trunk gets its own c, so moving c onto it stops on a conflict.
+    sb.git(&["checkout", "-q", "main"]);
+    sb.commit_file("c", "trunk's c\n", "trunk c");
+    sb.git(&["push", "-q", "origin", "main"]);
+    let b = sb.tip("b");
+    let (ok, out) = sb.dags(&["restack"]);
+    assert!(!ok && out.contains("conflict in \"c\""), "{out}");
+    assert!(
+        !sb.git_ok(&["symbolic-ref", "--quiet", "HEAD"]),
+        "picks run detached"
+    );
+
+    // The state from #51: the stopped rebase has b's branch checked out.
+    let b_now = sb.tip("b");
+    sb.git(&["symbolic-ref", "HEAD", "refs/heads/b"]);
+    let (ok, out) = sb.dags(&["restack", "--continue"]);
+    assert!(!ok && out.contains("is on branch b"), "{out}");
+    assert_eq!(sb.tip("b"), b_now, "b didn't move");
+
+    sb.ok(&["restack", "--abort"]);
+    assert_eq!(sb.tip("b"), b);
+    assert_eq!(sb.branch(), "main");
+    assert_eq!(sb.status(), "");
+}
+
 #[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();

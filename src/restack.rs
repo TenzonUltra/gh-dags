@@ -32,6 +32,10 @@ pub struct Journal {
     /// Changes left alone because a worktree has them checked out dirty.
     #[serde(default)]
     pub blocked: Vec<Blocked>,
+    /// Worktrees detached from their change's branch while it moves, to put
+    /// back on it: after a move, or when a stopped restack resumes or aborts.
+    #[serde(default)]
+    pub detached: Vec<(PathBuf, String)>,
 }
 
 /// A change that couldn't be rewritten under its worktree, and the changes
@@ -58,12 +62,17 @@ impl Blocked {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pending {
     pub change: String,
     pub onto: String,
     /// The worktree the rebase runs in.
     pub worktree: PathBuf,
+    /// The change's tip before the rebase. The rebase runs on a detached
+    /// HEAD, and the branch moves only once it's done. (Missing in journals
+    /// from before, whose rebase ran on the branch itself.)
+    #[serde(default)]
+    pub tip: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -279,6 +288,7 @@ pub fn start(repo: &Repo, st: &mut State, scope: &Scope) -> Result<Outcome> {
         home: git.toplevel()?,
         return_to: git.head()?,
         blocked,
+        detached: Vec::new(),
     };
     if journal.queue.contains(&journal.return_to) {
         // Rewriting the checked-out branch under the worktree; step off it.
@@ -296,6 +306,16 @@ pub fn resume(repo: &Repo, st: &mut State) -> Result<Outcome> {
     if let Some(p) = journal.pending.take() {
         let wt = Git::new(&p.worktree);
         if wt.rebase_in_progress() {
+            // Picking onto a branch would move that branch: a rebase started
+            // before gh-dags detached HEAD, or one moved by hand.
+            if let Some(b) = wt.current_branch().filter(|b| *b != p.change) {
+                bail!(
+                    "the stopped rebase of {:?} in {} is on branch {b}, so continuing it would \
+                     commit onto {b}; run `gh dags restack --abort` to undo the restack",
+                    p.change,
+                    p.worktree.display()
+                );
+            }
             let ok = wt.run_visible(&["rebase", "--continue"], &[("GIT_EDITOR", "true")])?;
             if !ok {
                 let outcome = Outcome::conflict(git, &p.change, &p.worktree);
@@ -304,25 +324,74 @@ pub fn resume(repo: &Repo, st: &mut State) -> Result<Outcome> {
                 return Ok(outcome);
             }
         }
-        if !git.is_ancestor(&p.onto, &git.branch_tip(&p.change)?) {
+        if finish_rebase(git, &p)? {
+            st.change_mut(&p.change)?.fork = Some(p.onto);
+            journal.queue.retain(|n| *n != p.change);
+            report.moved.push(p.change);
+        }
+        // Otherwise it stopped before rebasing anything; the change is still
+        // queued, so it starts over.
+        reattach(&mut journal)?;
+        repo.save(st)?;
+        repo.save_journal(&journal)?;
+    }
+    reattach(&mut journal)?;
+    run_queue(repo, st, journal, report)
+}
+
+/// After the rebase for `p` ran on a detached HEAD in its worktree, move the
+/// change's branch to the result. False if it never got past the start, so
+/// the branch stays where it was.
+fn finish_rebase(git: &Git, p: &Pending) -> Result<bool> {
+    let wt = Git::new(&p.worktree);
+    let tip = git.branch_tip(&p.change)?;
+    let Some(old) = &p.tip else {
+        // From before rebases ran detached: the rebase moved the branch.
+        if !git.is_ancestor(&p.onto, &tip) {
             bail!(
                 "the rebase of {:?} didn't finish; run `gh dags restack --abort` to undo the restack",
                 p.change
             );
         }
-        st.change_mut(&p.change)?.fork = Some(p.onto);
-        journal.queue.retain(|n| *n != p.change);
-        report.moved.push(p.change);
-        repo.save(st)?;
-        repo.save_journal(&journal)?;
+        return Ok(true);
+    };
+    if wt.current_branch().is_some() || tip != *old {
+        // Moved already (and maybe checked out again); stopped after that.
+        return Ok(git.is_ancestor(&p.onto, &tip));
     }
-    run_queue(repo, st, journal, report)
+    let head = wt
+        .resolve("HEAD")
+        .context("HEAD doesn't point at a commit")?;
+    if head == *old || !git.is_ancestor(&p.onto, &head) {
+        return Ok(false);
+    }
+    git.update_branch(&p.change, &head, old)?;
+    Ok(true)
+}
+
+/// Put worktrees detached during a move back on their branches.
+fn reattach(journal: &mut Journal) -> Result<()> {
+    for (path, branch) in std::mem::take(&mut journal.detached) {
+        let wt = Git::new(&path);
+        if wt.current_branch().is_none() {
+            wt.run(&["checkout", "--quiet", &branch])?;
+        }
+    }
+    Ok(())
 }
 
 /// `restack --abort`: put every branch and fork point back.
 pub fn abort(repo: &Repo, st: &mut State) -> Result<()> {
     let git = &repo.git;
     let journal: Journal = repo.load_journal()?.context("no restack is in progress")?;
+    // Undo the stopped rebase first: until then its worktree is mid-rebase,
+    // whatever branch it's on.
+    if let Some(p) = &journal.pending {
+        let wt = Git::new(&p.worktree);
+        if wt.rebase_in_progress() {
+            wt.run(&["rebase", "--abort"])?;
+        }
+    }
     let mut moved = Vec::new();
     for (name, orig) in &journal.original_tips {
         if let Ok(cur) = git.branch_tip(name)
@@ -340,15 +409,11 @@ pub fn abort(repo: &Repo, st: &mut State) -> Result<()> {
             bail!("can't abort yet: {why}");
         }
     }
-    if let Some(p) = &journal.pending {
-        let wt = Git::new(&p.worktree);
-        if wt.rebase_in_progress() {
-            wt.run(&["rebase", "--abort"])?;
-        }
-    }
     for (name, orig, cur) in moved {
         worktree::move_branch(git, name, orig, &cur)?;
     }
+    let mut journal = journal;
+    reattach(&mut journal)?;
     for (name, fork) in journal.original_forks {
         if let Ok(c) = st.change_mut(&name) {
             c.fork = fork;
@@ -503,27 +568,40 @@ fn run_queue(
                 } else {
                     git.replay(&onto, &fork, &name)?
                 };
+            // A worktree that has the change checked out steps off it while
+            // it moves; the journal says to put it back if this stops.
+            if let Some(path) = &holder {
+                journal.detached.push((path.clone(), name.clone()));
+                repo.save_journal(&journal)?;
+            }
             match replayed {
                 Replay::Done(new) => worktree::move_branch(git, &name, &new, &tip)?,
                 Replay::Empty => worktree::move_branch(git, &name, &onto, &tip)?,
                 Replay::Failed => {
                     // Rebase where the change is checked out, so that
                     // worktree ends up on the result; anything else, at home.
+                    // It picks on a detached HEAD, never on a branch, so
+                    // stopping part-way can't commit onto another change.
                     let dir = holder.unwrap_or_else(|| journal.home.clone());
-                    journal.pending = Some(Pending {
+                    let p = Pending {
                         change: name.clone(),
                         onto: onto.clone(),
                         worktree: dir.clone(),
-                    });
+                        tip: Some(tip.clone()),
+                    };
+                    journal.pending = Some(p.clone());
                     repo.save(st)?;
                     repo.save_journal(&journal)?;
                     let wt = Git::new(&dir);
-                    if !wt.run_visible(&["rebase", "--onto", &onto, &fork, &name], &[])? {
+                    wt.run(&["checkout", "--quiet", "--detach", &tip])?;
+                    if !wt.run_visible(&["rebase", "--onto", &onto, &fork], &[])? {
                         return Ok(Outcome::conflict(git, &name, &dir));
                     }
+                    finish_rebase(git, &p)?;
                     journal.pending = None;
                 }
             }
+            reattach(&mut journal)?;
             report.moved.push(name.clone());
             if let Some(path) = followed {
                 report.followed.push((name.clone(), path));
