@@ -393,7 +393,15 @@ pub fn run() -> Result<()> {
             // A line catches up to trunk only when asked; everything, unless
             // told not to.
             let no_trunk = no_trunk || (only.is_some() && !trunk);
-            report(restack::start(&repo, &mut st, &Scope { only, no_trunk })?)
+            report(restack::start(
+                &repo,
+                &mut st,
+                &Scope {
+                    only,
+                    no_trunk,
+                    layout_before: None,
+                },
+            )?)
         }
         Cmd::Up { n, dest } => {
             let st = repo.load()?;
@@ -463,6 +471,7 @@ pub fn run() -> Result<()> {
                     create: true,
                     take_over,
                     scope,
+                    layout_before: None,
                 },
                 &style,
             )
@@ -883,7 +892,10 @@ fn mutate(repo: &Repo, st: &mut State, cmd: Cmd) -> Result<()> {
             layout::move_onto(st, &change, onto)?;
         }
         Cmd::Land { change, .. } => {
-            if !layout::hoist(st, &change)? {
+            let before = st.clone();
+            if layout::hoist(st, &change)? {
+                layout::say_left_out(&before, &change);
+            } else {
                 println!("{change} is ready: only what it needs is below it");
             }
         }
@@ -930,7 +942,7 @@ fn settle(repo: &Repo, before: &State, st: &mut State, now: bool, style: &Style)
         return Ok(());
     }
     // Only what the layout change moved, and what's on it. Other stacks stay
-    // where they are; `sync` and `restack` catch them up to trunk.
+    // where they are; `sync` and `restack --all` catch them up to trunk.
     let moved: BTreeSet<String> = before
         .changes
         .keys()
@@ -943,6 +955,7 @@ fn settle(repo: &Repo, before: &State, st: &mut State, now: bool, style: &Style)
         &restack::Scope {
             only: Some(moved),
             no_trunk: false,
+            layout_before: Some(before.clone()),
         },
     )?)
 }

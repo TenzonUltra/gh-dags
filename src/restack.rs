@@ -35,6 +35,9 @@ pub struct Journal {
     /// Leave changes that sit on a trunk commit there (`Scope::no_trunk`).
     #[serde(default)]
     pub keep_trunk: bool,
+    /// `Scope::layout_before`, for `--abort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_before: Option<State>,
     /// Worktrees detached from their change's branch while it moves, to put
     /// back on it: after a move, or when a stopped restack resumes or aborts.
     #[serde(default)]
@@ -218,6 +221,9 @@ pub struct Scope {
     /// other. (One that sits on something else, say after a move, still
     /// moves onto trunk.)
     pub no_trunk: bool,
+    /// The layout before the command that's restacking changed it, which
+    /// `--abort` puts back along with the branches.
+    pub layout_before: Option<State>,
 }
 
 /// Restack the changes in `scope`, each onto its parent's current tip.
@@ -310,6 +316,7 @@ pub fn start(repo: &Repo, st: &mut State, scope: &Scope) -> Result<Outcome> {
         return_to: git.head()?,
         blocked,
         keep_trunk: scope.no_trunk,
+        layout_before: scope.layout_before.clone(),
         detached: Vec::new(),
     };
     if journal.queue.contains(&journal.return_to) {
@@ -436,9 +443,15 @@ pub fn abort(repo: &Repo, st: &mut State) -> Result<()> {
     }
     let mut journal = journal;
     reattach(&mut journal)?;
-    for (name, fork) in journal.original_forks {
-        if let Ok(c) = st.change_mut(&name) {
-            c.fork = fork;
+    match journal.layout_before.take() {
+        // The layout as it was before the command, forks and all.
+        Some(before) => *st = before,
+        None => {
+            for (name, fork) in std::mem::take(&mut journal.original_forks) {
+                if let Ok(c) = st.change_mut(&name) {
+                    c.fork = fork;
+                }
+            }
         }
     }
     repo.save(st)?;

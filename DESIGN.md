@@ -172,7 +172,8 @@ parent.
 - **Slow path:** on a conflict we fall back to a real `git rebase` for that one
   branch. A journal (`restack.json`) records the queue and every branch's
   original tip. `restack --continue` resumes. `restack --abort` restores every
-  ref.
+  ref, and when a layout command (or `land`'s reordering) started the
+  restack, the layout from before it too.
 - **Interrupts.** The rebase picks on a detached HEAD at the change's tip, and
   the branch moves (with an old-value check) only once it's done, so a rebase
   stopped part-way never has a branch checked out to commit onto. The journal
