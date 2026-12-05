@@ -447,6 +447,12 @@ version):
 - **Deleting a branch closes the open PRs based on it**, even after its own PR
   merged, whether through `git push --delete` or the REST API (checked Nov
   2026). So `sync` retargets them before it deletes (§7).
+- **GitHub takes the `pull.stacked` push option** on a force push (checked
+  Dec 2026); `gh stack` sends it so a rebase that leaves a PR's diff unchanged
+  keeps its approvals. gh-dags pushes every branch in one `--atomic` push and
+  adds the option when the push rewrites a branch. A server that refuses push
+  options refuses the whole push, so it's sent again without. Whether
+  approvals survive isn't checked yet: that needs a second account.
 - **A merged PR keeps the head it merged at** (`headRefOid`), even after more
   pushes to the branch or its deletion. That's how `--delete-merged` tells
   what landed.
