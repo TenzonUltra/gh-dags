@@ -577,6 +577,26 @@ fn skill_install_writes_the_built_in_skill() {
     run(&["skill", "install", "--project"]);
     let theirs = sb.work.join(".claude/skills/gh-dags/SKILL.md");
     assert_eq!(fs::read_to_string(theirs).unwrap(), skill);
+
+    // Codex and Antigravity read the same files from their own places, and
+    // share .agents/skills in a repository.
+    let out = run(&["skill", "install", "--agent", "codex,antigravity"]);
+    for dir in [".agents/skills/gh-dags", ".gemini/config/skills/gh-dags"] {
+        let dir = sb._tmp.path().join(dir);
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), skill);
+        assert!(dir.join("reference.md").exists());
+    }
+    assert_eq!(out.lines().count(), 2, "{out}");
+    let out = run(&[
+        "skill",
+        "install",
+        "--project",
+        "--agent",
+        "codex,antigravity",
+    ]);
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let shared = sb.work.join(".agents/skills/gh-dags/SKILL.md");
+    assert_eq!(fs::read_to_string(shared).unwrap(), skill);
 }
 
 /// Push a rewrite of `branch` from another clone, as GitHub's rebase or
