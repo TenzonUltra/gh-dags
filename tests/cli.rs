@@ -1638,6 +1638,57 @@ fn a_conflict_on_a_change_checked_out_nowhere_hands_the_worktree_back() {
 }
 
 #[test]
+fn force_pushes_say_they_are_a_stacked_rebase() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let origin = sb._tmp.path().join("origin.git");
+    let log = sb._tmp.path().join("push-options");
+    sb.git(&[
+        "--git-dir",
+        origin.to_str().unwrap(),
+        "config",
+        "receive.advertisePushOptions",
+        "true",
+    ]);
+    let hook = origin.join("hooks/pre-receive");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\necho \"${{GIT_PUSH_OPTION_0:-none}}\" >> {}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let pushed = || fs::read_to_string(&log).unwrap_or_default();
+
+    sb.ok(&["new", "a"]);
+    sb.commit_file("a", "a\n", "a");
+    sb.ok(&["submit"]);
+    sb.git(&["commit", "-q", "--amend", "-m", "a, amended"]);
+    sb.ok(&["submit"]);
+    sb.commit_file("a2", "a2\n", "a2");
+    sb.ok(&["submit"]);
+    assert_eq!(
+        pushed(),
+        "none\npull.stacked\nnone\n",
+        "new, forced, fast-forward"
+    );
+
+    // A remote that doesn't take push options still gets the force push.
+    sb.git(&[
+        "--git-dir",
+        origin.to_str().unwrap(),
+        "config",
+        "receive.advertisePushOptions",
+        "false",
+    ]);
+    sb.git(&["commit", "-q", "--amend", "-m", "a2, amended"]);
+    sb.ok(&["submit"]);
+    assert_eq!(sb.tip("a"), sb.tip("origin/a"));
+}
+
+#[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();
     forked(&sb);

@@ -464,7 +464,9 @@ impl Git {
     }
 
     /// Push branches in one atomic push, each leased on where we expect it to
-    /// be on the remote (empty: must not exist yet).
+    /// be on the remote (empty: must not exist yet). When it rewrites a
+    /// branch, it tells GitHub it's a stacked PR's rebase (`pull.stacked`),
+    /// which keeps a PR's approvals when its diff didn't change.
     pub fn push_leased(&self, remote: &str, leases: &[(String, String)]) -> Result<()> {
         let mut args: Vec<String> = vec![
             "push".into(),
@@ -477,6 +479,23 @@ impl Git {
         }
         for (branch, _) in leases {
             args.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
+        }
+        let forced = leases.iter().any(|(branch, expect)| {
+            !expect.is_empty() && !self.is_ancestor(expect, &format!("refs/heads/{branch}"))
+        });
+        if forced {
+            let mut with = args.clone();
+            with.insert(1, "--push-option=pull.stacked".into());
+            let with: Vec<&str> = with.iter().map(String::as_str).collect();
+            let out = self.exec(&with, None, &[])?;
+            // A server that doesn't take push options refuses the whole
+            // push, so nothing moved: push again without.
+            if out.ok || !out.stderr.contains("does not support push options") {
+                if !out.ok {
+                    bail!("git push failed: {}", out.stderr);
+                }
+                return Ok(());
+            }
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         self.run(&args)?;
