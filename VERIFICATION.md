@@ -93,8 +93,12 @@ After *every* command (outside a stopped restack), every change still has
 exactly its own commits on top, starting at its recorded fork point, wherever
 it sits: restacked, held back, or waiting for a restack.
 
-After `restack --upstack/--downstack`, branches outside the scope must not have
-moved, and everything inside it must be placed correctly. A scoped restack may
+After a scoped restack (`restack <c>` for its line, or with `--upstack` or
+`--downstack`, half the time with `--trunk`), branches outside the scope must
+not have moved, and everything inside it must be placed correctly. Without
+`--trunk`, a change on trunk that sat on a trunk commit must not have moved,
+and every change on trunk only has to end on some trunk commit, its own
+commits on top. Full restacks run as `restack --all`. A scoped restack may
 hold back a change whose parent outside the scope still has the change's
 commits. Then that parent, or something under it, must really be out of place.
 
@@ -143,8 +147,8 @@ almost never built parked changes or legal move-downs (§4).
 
 | Run | Full checks | Scoped | Parked | Move-downs | Hoists | Merges | Moved in worktrees | Held back |
 |---|---|---|---|---|---|---|---|---|
-| default (10 seeds × 60 steps) | 89 | 37 | 23 | 26 | 22 | 18 | 108 | 34 |
-| long (40 seeds × 80 steps) | 455 | 259 | 83 | 139 | 137 | 74 | 437 | 440 |
+| default (10 seeds × 60 steps) | 93 | 36 | 33 | 21 | 14 | 15 | 71 | 32 |
+| long (40 seeds × 80 steps) | 460 | 255 | 116 | 142 | 153 | 72 | 403 | 531 |
 
 Conflicts: 12 seeds by default (5 aborted, 5 continued, 5 in other
 worktrees); 80 in the long run (32 aborted, 44 continued, 31 in other
@@ -237,6 +241,7 @@ earlier, put back).
 | A scoped restack checks only ancestry, not copies of the change's commits in its parent (the bug the long run found) | §2 long run (seed 1019), then an end-to-end test | `after gh dags restack c4 --upstack, c4's top commits are ["c6 v3", "c4 v2", "c4 v3"]` |
 | A conflict rebase runs at home, not in the change's worktree | §2, rebase path | restack failed: git won't check out a branch another worktree has |
 | `--abort` moves refs back without their worktrees following | §2 conflicts, after trunk moves were added | `c0's worktree has status "A  main.txt"` |
+| Only a parent outside the scope is checked for the change's old commits (0.1.4) | §2 long run (seed 1025), then an end-to-end test | `land c7 --local` stops on `CONFLICT (add/add)`, and `c1's worktree is on HEAD` |
 | `restack` as of 0.1.3 (rebase with the branch checked out, no record of detached worktrees) | §2 interrupts | `--continue` fails: `the rebase of "a" didn't finish` |
 | `sync` sets an adopted change's fork with a merge base (0.1.3) | §3, after inner changes were restacked before lands | `land c5 failed: … CONFLICT` |
 | `--continue` resumes the rebase in the wrong worktree | §2 conflicts | `--continue` failed |
@@ -283,6 +288,13 @@ Two of these needed the checks themselves fixed first:
   its fork with a merge base, which reached back past the merged PR, and the
   next restack replayed the parent's old commits onto the amended ones. The
   GitHub fuzz only ever changed leaves before a land, so it never built this.
+- **A restack could replay a change onto its own old commits** further down.
+  A dirty worktree had left `c0` on `c1`'s commits after a reorder; `land
+  --local` then put `c1` on top of `c7`, which sits on `c0`. The check for a
+  parent that still has the change's commits only looked at a direct parent
+  outside the scope, so `c1` was replayed onto its own older commits and
+  conflicted. The long fuzz found it (seed 1025) once scoped restacks changed
+  its path. The check now runs right before every replay.
 - **`--park` was silently ignored** when the deps were already in one line. It
   now says so.
 - **`sync` said nothing** when a merge unparked a change that has no PR yet. It

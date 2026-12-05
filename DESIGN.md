@@ -180,6 +180,12 @@ parent.
   Wherever gh-dags stops, `--continue` finishes the move or starts that change
   over, and `--abort` puts every branch and worktree back. `--continue` refuses
   a stopped rebase that has a branch checked out other than its own change's.
+- **Stale commits further down.** Right before replaying a change, the
+  restack checks that its new parent doesn't already have the change's own
+  commits (the same ones, or copies). That happens when something under the
+  parent wasn't restacked since the layout changed: a dirty worktree held it
+  back, or it's outside the scope. Then the change waits, with what's on it,
+  and says so. Replaying would drop its commits or conflict with them.
 - **Borrowed worktrees.** A change not checked out anywhere is rebased in the
   worktree the restack started in. When that worktree had another branch, a
   conflict says so and names it: `--continue` and `--abort` check it out
@@ -187,8 +193,16 @@ parent.
 - **Layout commands restack only what they moved.** `new`, `track`, `link`,
   `unlink`, `move`, and `land --local` restack the changes whose parent they
   changed, and what's stacked on those. Other stacks stay where they are, even
-  behind trunk; `sync` and a plain `restack` catch them up. `--no-restack`
+  behind trunk; `sync` and `restack --all` catch them up. `--no-restack`
   records the layout change and moves nothing.
+- **`restack` acts on a line** (#54, #55): by default the current change's,
+  meaning what it sits on, the change, and what's stacked on it. `--upstack`
+  and `--downstack` take half of that, `--all` takes every change, and on a
+  branch that isn't a change (the trunk) it's every change too, said out loud.
+  A line doesn't catch up to a newer trunk unless `--trunk`: a change on trunk
+  whose commits start on some trunk commit stays there. One that sits on
+  something else (after a `move` onto trunk that wasn't restacked yet) still
+  goes onto trunk. `--all` catches up unless `--no-trunk`.
 - **Other worktrees.** A change checked out in another worktree is rewritten
   there. On the fast path that worktree steps off the branch, the ref moves,
   and it steps back on, so its files follow. On a conflict, `git rebase` runs
@@ -336,7 +350,7 @@ out in another worktree shows `in <path>`, with `(uncommitted)` when that
 worktree is dirty. `needs restack` marks a change whose parent moved under it,
 and `behind origin/<trunk>` one that only trunk has moved past. `--json` gives
 the full state for scripts, with each change's `head` (branch tip),
-`needs_restack` (a plain restack would move it, counting what's below it),
+`needs_restack` (a restack of its line would move it, counting what's below it),
 `after` (the change it's only ordered after), and `worktree` and `dirty`.
 
 `view` runs often, so this costs little: every tip comes from one

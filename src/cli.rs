@@ -173,22 +173,20 @@ enum Cmd {
     /// Rebase changes onto their parents (all of them, unless scoped)
     #[command(alias = "rebase")]
     Restack {
-        /// The change --upstack/--downstack are relative to (default: the current one)
-        change: Option<String>,
-        /// Only the change and everything stacked on it
-        #[arg(long, conflicts_with = "downstack")]
-        upstack: bool,
-        /// Only the change and everything it's stacked on
-        #[arg(long)]
-        downstack: bool,
-        /// Leave changes that sit on the trunk where they are
+        #[command(flatten)]
+        reach: Reach,
+        /// Also move the line onto the newest trunk
+        #[arg(long, conflicts_with_all = ["no_trunk", "all"])]
+        trunk: bool,
+        /// Leave changes that sit on the trunk where they are (the default,
+        /// except with --all)
         #[arg(long)]
         no_trunk: bool,
         /// Resume after resolving a conflict
-        #[arg(long = "continue", conflicts_with_all = ["abort", "upstack", "downstack", "no_trunk", "change"])]
+        #[arg(long = "continue", conflicts_with_all = ["abort", "upstack", "downstack", "all", "trunk", "no_trunk", "change"])]
         cont: bool,
         /// Undo the restack in progress
-        #[arg(long, conflicts_with_all = ["upstack", "downstack", "no_trunk", "change"])]
+        #[arg(long, conflicts_with_all = ["upstack", "downstack", "all", "trunk", "no_trunk", "change"])]
         abort: bool,
     },
     /// Switch to the change above this one (following the stack at a fork)
@@ -360,9 +358,8 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Restack {
-            change,
-            upstack,
-            downstack,
+            reach,
+            trunk,
             no_trunk,
             cont,
             abort,
@@ -376,24 +373,10 @@ pub fn run() -> Result<()> {
             if cont {
                 return report(restack::resume(&repo, &mut st)?);
             }
-            let only = if upstack || downstack {
-                let c = match change {
-                    Some(c) => c,
-                    None => current_change(&repo, &st)?,
-                };
-                st.change(&c)?;
-                Some(if upstack {
-                    st.subtree(&c)
-                } else {
-                    let mut set: BTreeSet<String> = st.phys_ancestors(&c);
-                    set.insert(c);
-                    set
-                })
-            } else if let Some(c) = change {
-                bail!("pass --upstack or --downstack to restack around {c:?}");
-            } else {
-                None
-            };
+            let only = reach.scope(&repo, &st)?;
+            // A line catches up to trunk only when asked; everything, unless
+            // told not to.
+            let no_trunk = no_trunk || (only.is_some() && !trunk);
             report(restack::start(&repo, &mut st, &Scope { only, no_trunk })?)
         }
         Cmd::Up { n, dest } => {
@@ -527,6 +510,53 @@ pub fn run() -> Result<()> {
 }
 
 /// The tracked change that's checked out.
+/// Which changes a command acts on: the current change's line by default.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct Reach {
+    /// The change whose line to act on (default: the current one)
+    change: Option<String>,
+    /// Only the change and everything stacked on it
+    #[arg(long, conflicts_with_all = ["downstack", "all"])]
+    upstack: bool,
+    /// Only the change and everything it's stacked on
+    #[arg(long, conflicts_with = "all")]
+    downstack: bool,
+    /// Every change, not just one line
+    #[arg(long, conflicts_with = "change")]
+    all: bool,
+}
+
+impl Reach {
+    /// The changes covered, or `None` for every change: with `--all`, or on
+    /// a branch that isn't a change (the trunk), which says so.
+    pub fn scope(&self, repo: &Repo, st: &State) -> Result<Option<BTreeSet<String>>> {
+        if self.all {
+            return Ok(None);
+        }
+        let c = match &self.change {
+            Some(c) => c.clone(),
+            None => match repo.git.current_branch() {
+                Some(b) if st.has(&b) => b,
+                Some(b) if !self.upstack && !self.downstack => {
+                    println!("{b} isn't a change, so this covers every change (as with --all)");
+                    return Ok(None);
+                }
+                _ => current_change(repo, st)?,
+            },
+        };
+        st.change(&c)?;
+        Ok(Some(if self.upstack {
+            st.subtree(&c)
+        } else if self.downstack {
+            let mut set = st.phys_ancestors(&c);
+            set.insert(c);
+            set
+        } else {
+            st.line(&c)
+        }))
+    }
+}
+
 fn current_change(repo: &Repo, st: &State) -> Result<String> {
     match repo.git.current_branch() {
         Some(b) if st.has(&b) => Ok(b),

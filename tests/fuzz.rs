@@ -637,32 +637,47 @@ impl World {
             .collect()
     }
 
+    /// `restack <c>` with `--upstack`, `--downstack`, or neither (its whole
+    /// line), and sometimes `--trunk`. Without it, what sits on trunk stays.
     fn scoped_restack(&mut self, st: &State, names: &[String]) {
         let c = self.rng.pick(names).unwrap().clone();
-        let up = self.rng.below(2) == 0;
-        let scope: BTreeSet<String> = if up {
-            st.subtree(&c)
-        } else {
-            let mut s = st.phys_ancestors(&c);
-            s.insert(c.clone());
-            s
+        let (scope, flag): (BTreeSet<String>, &str) = match self.rng.below(3) {
+            0 => (st.subtree(&c), "--upstack"),
+            1 => {
+                let mut s = st.phys_ancestors(&c);
+                s.insert(c.clone());
+                (s, "--downstack")
+            }
+            _ => (st.line(&c), ""),
         };
+        let trunk = self.rng.below(2) == 0;
         let before = self.tips(st);
-        let flag = if up { "--upstack" } else { "--downstack" };
         self.cov.scoped += 1;
-        let (ok, out) = self.dags(&["restack", &c, flag]);
+        let mut args = vec!["restack", c.as_str()];
+        args.extend(
+            [flag, if trunk { "--trunk" } else { "" }]
+                .iter()
+                .filter(|a| !a.is_empty()),
+        );
+        let (ok, out) = self.dags(&args);
         if !ok {
             self.fail(&format!("scoped restack failed:\n{out}"));
         }
         let after = self.tips(st);
+        let on_trunk = |n: &String| st.parent(n) == Some(Base::Trunk);
+        // Without --trunk, a change on trunk that already sat on a trunk
+        // commit stays there.
+        let stays =
+            |w: &World, n: &String| !trunk && on_trunk(n) && w.on_a_trunk_commit(n, &before[n]);
         for (n, tip) in &before {
-            if !scope.contains(n) && after[n] != *tip {
+            if (!scope.contains(n) || stays(self, n)) && after[n] != *tip {
                 self.fail(&format!(
-                    "{n} moved though it's outside the {flag} scope of {c}"
+                    "{n} moved though it's outside the {args:?} scope of {c}"
                 ));
             }
         }
-        // In the scope, each change sits on its parent's current tip.
+        // In the scope, each change sits on its parent's current tip, except
+        // that without --trunk, one on trunk only has to sit on a trunk commit.
         let now = self.state();
         let held = std::mem::take(&mut self.held);
         for n in now
@@ -671,13 +686,19 @@ impl World {
             .iter()
             .filter(|n| scope.contains(*n) && !held.contains(*n))
         {
-            self.check_placement(&now, n);
+            if !trunk && on_trunk(n) {
+                if !self.on_a_trunk_commit(n, &after[n]) {
+                    self.fail(&format!("{n} isn't on a trunk commit after {args:?}"));
+                }
+            } else {
+                self.check_placement(&now, n);
+            }
         }
     }
 
     fn full_restack(&mut self) {
         self.cov.full += 1;
-        let (ok, out) = self.dags(&["restack"]);
+        let (ok, out) = self.dags(&["restack", "--all"]);
         if !ok {
             self.fail(&format!("restack failed:\n{out}"));
         }
@@ -687,10 +708,26 @@ impl World {
             self.check_placement(&st, n);
             self.check_contents(&st, n);
         }
-        let (_, out) = self.dags(&["restack"]);
+        let (_, out) = self.dags(&["restack", "--all"]);
         if out.contains("restacked") || (held.is_empty() && !out.contains("already in place")) {
             self.fail(&format!("a second restack moved something:\n{out}"));
         }
+    }
+
+    /// Whether `tip`'s top commits are `n`'s own, the fork recorded right
+    /// below them, on a commit trunk has.
+    fn on_a_trunk_commit(&self, n: &str, tip: &str) -> bool {
+        let own = &self.m.own[n];
+        let k = own.len();
+        let subjects = self
+            .sb
+            .git(&["log", "--reverse", "--format=%s", "-n", &k.to_string(), tip]);
+        let below = self.sb.tip(&format!("{tip}~{k}"));
+        subjects.lines().eq(own.iter().map(String::as_str))
+            && self
+                .sb
+                .git_ok(&["merge-base", "--is-ancestor", &below, "origin/main"])
+            && (tip != self.sb.tip(n) || self.state().changes[n].fork.as_deref() == Some(&below))
     }
 
     fn check_placement(&mut self, st: &State, n: &str) {
@@ -930,7 +967,7 @@ fn conflict_case(seed: u64, rebase: bool) -> Option<(bool, bool)> {
     let journal = w.sb.work.join(".git/gh-dags/restack.json");
     let before_state = std::fs::read_to_string(&state_file).unwrap();
     let before_tips = w.tips(&st);
-    let (ok, mut out) = w.dags(&["restack"]);
+    let (ok, mut out) = w.dags(&["restack", "--all"]);
     if ok || !out.contains("conflict") {
         w.fail(&format!("expected a conflict:\n{out}"));
     }
@@ -973,7 +1010,7 @@ fn conflict_case(seed: u64, rebase: bool) -> Option<(bool, bool)> {
         if w.sb.show(&y, &format!("{x}.txt")) != "resolved" {
             w.fail("the resolution didn't stick");
         }
-        if !w.dags(&["restack"]).1.contains("already in place") || w.sb.branch() != start {
+        if !w.dags(&["restack", "--all"]).1.contains("already in place") || w.sb.branch() != start {
             w.fail("after --continue, things weren't in place, or HEAD moved");
         }
     }
@@ -1335,10 +1372,10 @@ impl World {
             }
             let st = self.state();
             let (si, pos) = st.locate(&c).unwrap();
-            // Usually a leaf. Sometimes a change with others on it, which
+            // Usually a change with others on it, when there is one, which
             // are then restacked here: GitHub's rebases of those meet local
             // ones on a parent GitHub hasn't seen (#50).
-            let inner = self.inner.below(2) == 0;
+            let inner = self.inner.below(4) != 0;
             let with_pr: Vec<String> = st.stacks[si].changes[pos + 1..]
                 .iter()
                 .filter(|n| st.changes[*n].pr.is_some())
