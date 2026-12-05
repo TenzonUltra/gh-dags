@@ -185,7 +185,12 @@ After each merge, the full git oracle from §2 runs too.
 Before half the lands, the fuzz also commits to or amends a branch above the
 landing change after its last push. GitHub's rebase after the merge then meets
 a local change, and `sync` has to keep that local work. These count as "kept"
-(3 by default, 11 in the long run), and every run needs at least one.
+(3 by default, 11 in the long run), and every run needs at least one. Half of
+those times it prefers a change with others on it, and restacks them here
+first, so `sync` meets GitHub's rebases of changes whose parent changed here
+and isn't pushed (#50): 1 by default, 3 in the long run, and every run needs
+one. The checks after every command (each change's top commits are its own,
+and its fork is right under them) catch a fork that reaches too far back.
 
 Half the lands pass `--delete-merged`, preferring one that leaves a spur PR
 based on a branch that lands, so `sync` has to retarget that PR before the
@@ -233,6 +238,7 @@ earlier, put back).
 | A conflict rebase runs at home, not in the change's worktree | §2, rebase path | restack failed: git won't check out a branch another worktree has |
 | `--abort` moves refs back without their worktrees following | §2 conflicts, after trunk moves were added | `c0's worktree has status "A  main.txt"` |
 | `restack` as of 0.1.3 (rebase with the branch checked out, no record of detached worktrees) | §2 interrupts | `--continue` fails: `the rebase of "a" didn't finish` |
+| `sync` sets an adopted change's fork with a merge base (0.1.3) | §3, after inner changes were restacked before lands | `land c5 failed: … CONFLICT` |
 | `--continue` resumes the rebase in the wrong worktree | §2 conflicts | `--continue` failed |
 
 Two of these needed the checks themselves fixed first:
@@ -272,6 +278,11 @@ Two of these needed the checks themselves fixed first:
   pending on whatever branch the worktree had, and `--continue` picked onto
   it. The interrupt test first passed vacuously, because its trunk commit
   wasn't pushed and nothing moved; it now asserts the restack moves the stack.
+- **`sync` could rebuild a change on old copies of its parent** (#50, from real
+  use). Taking GitHub's rebase of a change whose parent was amended here set
+  its fork with a merge base, which reached back past the merged PR, and the
+  next restack replayed the parent's old commits onto the amended ones. The
+  GitHub fuzz only ever changed leaves before a land, so it never built this.
 - **`--park` was silently ignored** when the deps were already in one line. It
   now says so.
 - **`sync` said nothing** when a merge unparked a change that has no PR yet. It
