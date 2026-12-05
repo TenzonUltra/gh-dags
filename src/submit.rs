@@ -31,6 +31,9 @@ pub struct Opts {
     /// Only these changes (a line, or half of one), lazily: no catching up to
     /// trunk, and nothing outside can block. Every change when `None`.
     pub scope: Option<BTreeSet<String>>,
+    /// The layout before the command reordered it (`land`), which a stopped
+    /// restack's `--abort` puts back.
+    pub layout_before: Option<State>,
 }
 
 /// A scope for pushing: what its changes sit on comes along, since a PR
@@ -302,6 +305,7 @@ fn ensure_restacked(repo: &Repo, st: &mut State, opts: &Opts) -> Result<()> {
     let scope = restack::Scope {
         only: opts.scope.clone(),
         no_trunk: opts.scope.is_some(),
+        layout_before: opts.layout_before.clone(),
     };
     if restack::needs_restack(&repo.git, st, &scope, true)? {
         match restack::start(repo, st, &scope)? {
@@ -778,6 +782,7 @@ pub fn sync(
     let line = restack::Scope {
         only: scope.clone(),
         no_trunk: false,
+        layout_before: None,
     };
     if restack::needs_restack(git, st, &line, true)? {
         match restack::start(repo, st, &line)? {
@@ -802,6 +807,7 @@ pub fn sync(
                 create: false,
                 take_over: Vec::new(),
                 scope: scope.clone(),
+                layout_before: None,
             },
             style,
         )?;
@@ -1059,6 +1065,7 @@ pub fn land(
         for m in layout::describe_moves(&before, st) {
             println!("{} {m}", style.dim("layout:"));
         }
+        layout::say_left_out(&before, change);
         repo.save(st)?;
         submit(
             repo,
@@ -1069,6 +1076,7 @@ pub fn land(
                 create: true,
                 take_over: Vec::new(),
                 scope: Some(st.line(change)),
+                layout_before: Some(before.clone()),
             },
             style,
         )?;
@@ -1086,6 +1094,7 @@ pub fn land(
     let line = restack::Scope {
         only: Some(st.line(change)),
         no_trunk: true,
+        layout_before: None,
     };
     let mut current = !restack::needs_restack(&repo.git, st, &line, false)?;
     for c in &prefix {
@@ -1103,6 +1112,7 @@ pub fn land(
                 create: true,
                 take_over: Vec::new(),
                 scope: Some(st.line(change)),
+                layout_before: None,
             },
             style,
         )?;

@@ -1871,6 +1871,37 @@ fn a_local_change_gets_no_pr_and_holds_nothing_up() {
 }
 
 #[test]
+fn land_says_what_it_leaves_out_and_abort_puts_the_layout_back() {
+    // main ← x ← y, y only ordered after x, and both edit f.
+    let sb = Sandbox::new();
+    sb.ok(&["new", "x"]);
+    sb.commit_file("f", "x\n", "x");
+    sb.ok(&["new", "y"]);
+    sb.commit_file("f", "y\n", "y");
+    sb.ok(&["unlink", "y", "x"]);
+    let state = fs::read_to_string(sb.work.join(".git/gh-dags/state.json")).unwrap();
+    let (x, y) = (sb.tip("x"), sb.tip("y"));
+
+    let (ok, out) = sb.dags(&["land", "y", "--local"]);
+    assert!(
+        out.contains("land leaves out x: y doesn't depend on it, so it moved above it")
+            && out.contains("`gh dags link y x` lands x with it"),
+        "{out}"
+    );
+    assert!(!ok && out.contains("conflict"), "{out}");
+
+    let out = sb.ok(&["restack", "--abort"]);
+    assert!(out.contains("back where it was"), "{out}");
+    assert_eq!((sb.tip("x"), sb.tip("y")), (x, y));
+    assert_eq!(
+        fs::read_to_string(sb.work.join(".git/gh-dags/state.json")).unwrap(),
+        state,
+        "the layout is back too"
+    );
+    assert!(!sb.ok(&["view"]).contains("needs restack"));
+}
+
+#[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();
     forked(&sb);

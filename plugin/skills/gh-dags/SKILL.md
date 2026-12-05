@@ -110,7 +110,11 @@ Doing these by hand to a tracked branch works against gh-dags:
   skipped change in another line doesn't stop them, and neither does one
   marked `gh dags local` (work in progress that shouldn't get a PR yet).
 - `a restack is in progress` means a stopped restack is waiting. Finish it
-  with `--continue` or `--abort` before anything else.
+  with `--continue` or `--abort` before anything else. `--abort` also undoes
+  the layout change that started it.
+- `land leaves out x`: the change only sat on `x` for ordering, so `land`
+  moved `x` above it and won't merge it. To land `x` too, link it first, as
+  the message says.
 
 ## Worktrees and other sessions
 

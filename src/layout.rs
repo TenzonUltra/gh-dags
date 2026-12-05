@@ -237,6 +237,31 @@ pub fn absorb_merged(st: &mut State, change: &str) -> Result<()> {
     })
 }
 
+/// What `land` moves out from under `change` (as the layout was `before`):
+/// changes below it only for ordering, which it doesn't need.
+pub fn left_out(before: &State, change: &str) -> Vec<String> {
+    let needs = before.logical_ancestors(change);
+    before
+        .phys_ancestors(change)
+        .into_iter()
+        .filter(|c| !needs.contains(c))
+        .collect()
+}
+
+/// Say what `land` leaves out, if anything, and how to land it too.
+pub fn say_left_out(before: &State, change: &str) {
+    let out = left_out(before, change);
+    if let Some(first) = out.first() {
+        println!(
+            "land leaves out {}: {change} doesn't depend on {}, so {} moved above it \
+             (`gh dags link {change} {first}` lands {first} with it)",
+            out.join(", "),
+            if out.len() == 1 { "it" } else { "them" },
+            if out.len() == 1 { "it" } else { "they" },
+        );
+    }
+}
+
 /// Keep a change local (no PR, never pushed), or stop. One with a PR has to
 /// have it closed first, so nothing is left behind on GitHub.
 pub fn set_local(st: &mut State, change: &str, local: bool) -> Result<()> {
