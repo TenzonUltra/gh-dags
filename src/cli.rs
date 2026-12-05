@@ -124,6 +124,15 @@ enum Cmd {
         #[command(flatten)]
         later: Later,
     },
+    /// Keep a change local, as work in progress: no PR, never pushed, and it
+    /// never holds up submit or sync. What's stacked on it stays local too
+    Local {
+        /// The change
+        change: String,
+        /// Stop keeping it local: the next submit opens its PR
+        #[arg(long)]
+        off: bool,
+    },
     /// Stop tracking a change (the branch is kept)
     Untrack {
         /// The change to stop tracking
@@ -847,6 +856,14 @@ fn mutate(repo: &Repo, st: &mut State, cmd: Cmd) -> Result<()> {
             st.change_mut(&branch)?.fork = fork;
         }
         Cmd::Untrack { change } => layout::untrack(st, &change)?,
+        Cmd::Local { change, off } => {
+            layout::set_local(st, &change, !off)?;
+            if off {
+                println!("{change} gets a PR on the next submit");
+            } else {
+                println!("{change} stays local: no PR, never pushed");
+            }
+        }
         Cmd::Link { change, deps, .. } => {
             for d in deps {
                 layout::link(st, &change, &d)?;

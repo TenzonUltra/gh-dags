@@ -201,7 +201,7 @@ fn base_branch(st: &State, name: &str) -> String {
 fn desired_stacks(st: &State, scope: &Option<BTreeSet<String>>) -> Vec<Desired> {
     let mut out = Vec::new();
     for (si, s) in st.stacks.iter().enumerate() {
-        if st.is_parked(&s.changes[0]) {
+        if st.stays_local(&s.changes[0]) {
             continue;
         }
         if let Some(only) = scope
@@ -227,9 +227,10 @@ fn restacked(r: restack::Report, st: &State, what: &str) -> Result<()> {
     if !r.moved.is_empty() {
         println!("restacked {}", r.moved.join(", "));
     }
-    // Parked changes stay local, so one left behind doesn't stop `what`.
+    // Parked and local changes stay off GitHub, so one left behind doesn't
+    // stop `what`.
     let (parked, blocked): (Vec<_>, Vec<_>) =
-        r.blocked.iter().partition(|b| st.is_parked(&b.change));
+        r.blocked.iter().partition(|b| st.stays_local(&b.change));
     for b in parked {
         println!("{}", b.describe());
     }
@@ -263,6 +264,18 @@ fn say_what_stays_local(st: &State, opts: &Opts) -> Result<()> {
             Some((_, kept)) => kept.push(name),
             None => groups.push((ms, vec![name])),
         }
+    }
+    // Marked local, or stacked on one that is.
+    let local: Vec<String> = st
+        .topo_order()?
+        .into_iter()
+        .filter(|n| opts.covers(n) && !st.is_parked(n) && st.stays_local(n))
+        .collect();
+    if !local.is_empty() {
+        println!(
+            "kept {} local (`gh dags local <change> --off` lets a change get its PR)",
+            local.join(", ")
+        );
     }
     for (ms, kept) in groups {
         let names = kept
@@ -316,7 +329,7 @@ pub fn submit(repo: &Repo, st: &mut State, gh: &Gh, opts: Opts, style: &Style) -
     let order: Vec<String> = st
         .topo_order()?
         .into_iter()
-        .filter(|c| !st.is_parked(c) && opts.covers(c))
+        .filter(|c| !st.stays_local(c) && opts.covers(c))
         .collect();
     if order.is_empty() {
         println!("nothing to submit");
@@ -677,7 +690,7 @@ pub fn sync(
         }
         let Some(pushed) = st.changes[&name].pushed.clone() else {
             // On the remote, but not from gh-dags (someone else's branch).
-            if !st.is_parked(&name) && remote != local && !git.is_ancestor(&remote, &local) {
+            if !st.stays_local(&name) && remote != local && !git.is_ancestor(&remote, &local) {
                 println!(
                     "{} {name} is on {}, but gh-dags never pushed it, and it differs from \
                      yours; `gh dags submit --take-over {name}` replaces it with yours",
@@ -1031,6 +1044,16 @@ pub fn land(
     delete_merged: bool,
     style: &Style,
 ) -> Result<()> {
+    let mut needs = st.logical_ancestors(change);
+    needs.insert(change.to_string());
+    if let Some(l) = needs.iter().find(|c| st.changes[*c].local) {
+        let what = if l == change {
+            format!("{change} is local")
+        } else {
+            format!("{change} needs {l}, which is local")
+        };
+        bail!("{what}; `gh dags local {l} --off` first");
+    }
     let before = st.clone();
     if layout::hoist(st, change)? {
         for m in layout::describe_moves(&before, st) {

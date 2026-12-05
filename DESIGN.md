@@ -214,6 +214,14 @@ parent.
 
 ## 6. GitHub projection
 
+**Local changes** (#53). `gh dags local <change>` marks work in progress: it
+gets no PR and is never pushed, and neither is anything stacked on it (its PR
+would need that branch as its base), like a parked change. It still restacks
+with its line, but when it can't (a dirty worktree), nothing that pushes
+waits for it. `land` refuses a change that needs a local one, and a change
+with a PR can't be marked local until the PR is closed, so nothing is left
+behind on GitHub.
+
 **What `submit` covers** (#53, #55). By default the current change's line,
 with `--downstack` the change and what it sits on, with `--all` everything.
 What the changes sit on always comes along, since a PR needs its base on

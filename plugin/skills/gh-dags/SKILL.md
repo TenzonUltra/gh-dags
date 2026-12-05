@@ -107,7 +107,8 @@ Doing these by hand to a tracked branch works against gh-dags:
   - the merge it's parked on can't be built: run the `gh dags move` the
     message suggests.
 - `submit`, `sync`, and `land` stop while a change they'd push is skipped. A
-  skipped change in another line doesn't stop them.
+  skipped change in another line doesn't stop them, and neither does one
+  marked `gh dags local` (work in progress that shouldn't get a PR yet).
 - `a restack is in progress` means a stopped restack is waiting. Finish it
   with `--continue` or `--abort` before anything else.
 

@@ -200,6 +200,9 @@ fn line(st: &State, name: &str, prefix: String, current: Option<&str>, status: &
     if let Some(p) = st.ordering_only_parent(name) {
         notes.push((true, format!("⚠ ordered after {p} (independent)")));
     }
+    if change.local {
+        notes.push((false, "local".to_string()));
+    }
     if let Some(s) = status.of.get(name) {
         if let Some(path) = &s.worktree {
             let shown = match &status.here {

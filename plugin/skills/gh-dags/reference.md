@@ -11,6 +11,7 @@ Run `gh dags <command> --help` for the full text of any of these.
 | `gh dags checkout <pr>` | Switch to a PR's change, importing its DAG first if needed |
 | `gh dags track <branch> [--on a,b] [--park]` | Adopt an existing branch as a change |
 | `gh dags untrack <change>` | Stop tracking a change; the branch stays |
+| `gh dags local <change> [--off]` | Keep a change local as work in progress: no PR, never pushed, and it never holds up `submit`, `sync`, or `land`. What's stacked on it stays local too. `--off` lets it get its PR |
 
 ## Making and reshaping changes
 
