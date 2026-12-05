@@ -287,6 +287,16 @@ resolution come from `gh` itself.
 6. With `--delete-merged` (or `gh-dags.deleteMerged` in git config), deletes
    the branches of landed changes, here and on the remote.
 
+Like `submit`, `sync` acts on the current change's line by default (#55),
+`--downstack` and `--all` as there. Steps 1 to 3 cover everything, since they
+change only gh-dags' records, and so does fixing the annotations of PRs whose
+deps a merge removed (only PR text). Taking GitHub's rewrites, restacking
+(here onto the new trunk: that's what `sync` is for) and pushing cover the
+scope. A branch in another line that changed on GitHub is named and left for
+that line's sync. A landed branch that a PR in another line is still based on
+stays on the remote until that line's sync retargets the PR. `land` brings the
+landed change's line up to date the same way.
+
 Deleting is last because deleting a PR's base branch closes that PR (§10), so
 every PR based on a landed branch has to be retargeted first. Then a branch
 goes only if nothing that didn't land goes with it:

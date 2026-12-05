@@ -36,8 +36,10 @@ only if the user wants it.
    the change, and what's stacked on it. Other stacks wait for their own
    submit (or `--all`). It pushes and opens PRs, so run it only when the user
    wants that.
-4. `gh dags sync` after anything merged on GitHub. It absorbs merges,
-   restacks, and updates PRs.
+4. `gh dags sync` after anything merged on GitHub. It absorbs every merge,
+   then brings the current change's line up to date: restacks it onto the new
+   trunk and updates its PRs. Other lines catch up when you sync them (or
+   `--all`); `not synced: …` names the ones GitHub changed.
 5. `gh dags land <change>` moves the change and what it needs to the bottom
    of its stack, then merges them into trunk on GitHub. **Run it only when the
    user asks to land or merge that change.** To only reorder, use

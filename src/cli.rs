@@ -267,8 +267,12 @@ enum Cmd {
         #[arg(long, conflicts_with = "prs")]
         all: bool,
     },
-    /// Absorb merges from GitHub, restack, and update PRs and stacks
+    /// Absorb merges from GitHub, then bring the current change's line up to
+    /// date: take GitHub's rewrites, restack onto the new trunk, and update
+    /// its PRs and stacks
     Sync {
+        #[command(flatten)]
+        reach: Reach,
         /// Delete the branches of changes that landed, here and on GitHub
         /// (default: the gh-dags.deleteMerged git setting)
         #[arg(long)]
@@ -434,15 +438,8 @@ pub fn run() -> Result<()> {
             for c in &take_over {
                 st.change(c)?;
             }
-            // A PR needs its base on GitHub, so what the changes sit on comes
-            // along: --upstack is the whole line here.
-            let scope = reach.scope(&repo, st)?.map(|only| {
-                let mut all = only.clone();
-                for c in &only {
-                    all.extend(st.phys_ancestors(c));
-                }
-                all
-            });
+            // --upstack is the whole line here: a PR needs its base.
+            let scope = submit::with_bases(st, reach.scope(&repo, st)?);
             if let Some(only) = &scope
                 && let Some(c) = take_over.iter().find(|c| !only.contains(*c))
             {
@@ -461,9 +458,15 @@ pub fn run() -> Result<()> {
                 &style,
             )
         }),
-        Cmd::Sync { delete_merged } => {
+        Cmd::Sync {
+            reach,
+            delete_merged,
+        } => {
             let delete = deletes_merged(&repo, delete_merged)?;
-            with_github(&repo, |st, gh| submit::sync(&repo, st, gh, delete, &style))
+            with_github(&repo, |st, gh| {
+                let scope = reach.scope(&repo, st)?;
+                submit::sync(&repo, st, gh, scope, delete, &style)
+            })
         }
         Cmd::Checkout { pr, dest } => with_github(&repo, |st, gh| {
             let tracked = |st: &State| {

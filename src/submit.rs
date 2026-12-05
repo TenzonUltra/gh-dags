@@ -33,6 +33,18 @@ pub struct Opts {
     pub scope: Option<BTreeSet<String>>,
 }
 
+/// A scope for pushing: what its changes sit on comes along, since a PR
+/// needs its base on GitHub.
+pub fn with_bases(st: &State, scope: Option<BTreeSet<String>>) -> Option<BTreeSet<String>> {
+    scope.map(|only| {
+        let mut all = only.clone();
+        for c in &only {
+            all.extend(st.phys_ancestors(c));
+        }
+        all
+    })
+}
+
 impl Opts {
     fn covers(&self, name: &str) -> bool {
         self.scope.as_ref().is_none_or(|s| s.contains(name))
@@ -542,16 +554,23 @@ pub fn submit(repo: &Repo, st: &mut State, gh: &Gh, opts: Opts, style: &Style) -
     Ok(())
 }
 
-/// `delete_merged`: delete the branches of changes that landed, here and on
-/// the remote, once nothing would be lost (see `delete_landed`).
+/// `scope`: the changes to bring up to date (every change when `None`).
+/// Merges are absorbed everywhere, since that only changes gh-dags' records;
+/// taking GitHub's rewrites, restacking onto the new trunk and pushing stay
+/// in the scope. `delete_merged`: delete the branches of changes that
+/// landed, here and on the remote, once nothing would be lost (see
+/// `delete_landed`).
 pub fn sync(
     repo: &Repo,
     st: &mut State,
     gh: &Gh,
+    scope: Option<BTreeSet<String>>,
     delete_merged: bool,
     style: &Style,
 ) -> Result<()> {
     let git = &repo.git;
+    let scope = with_bases(st, scope);
+    let covers = |n: &str| scope.as_ref().is_none_or(|s| s.contains(n));
     git.run(&["fetch", "--quiet", "--prune", &st.remote])?;
 
     // Merged changes leave the DAG, in physical order (GitHub merges prefixes).
@@ -608,6 +627,22 @@ pub fn sync(
             _ => {}
         }
     }
+    // A merge takes a dep out of the PRs above it. Their annotations are
+    // only PR text, so every one is kept right, in scope or not.
+    if !merged.is_empty() {
+        for (name, c) in &st.changes {
+            let Some(pr) = c.pr.and_then(|n| info.get(&n)) else {
+                continue;
+            };
+            if covers(name) || pr.state != "OPEN" {
+                continue;
+            }
+            let body = upsert_block(&pr.body, &annotation(st, name));
+            if body != pr.body {
+                gh.update_pr(pr.number, json!({"body": body}))?;
+            }
+        }
+    }
     for name in &merged {
         if delete_merged {
             println!("merged: {name}");
@@ -628,11 +663,18 @@ pub fn sync(
     // hold the same commits. When both changed, see what each side holds.
     let mut diverged = Vec::new();
     let mut held = Vec::new();
+    let mut later = Vec::new();
     for name in st.topo_order()? {
         let Some(remote) = git.resolve(&format!("refs/remotes/{}/{name}", st.remote)) else {
             continue;
         };
         let local = git.branch_tip(&name)?;
+        if !covers(&name) {
+            if remote != local && st.changes[&name].pushed.as_ref() != Some(&remote) {
+                later.push(name);
+            }
+            continue;
+        }
         let Some(pushed) = st.changes[&name].pushed.clone() else {
             // On the remote, but not from gh-dags (someone else's branch).
             if !st.is_parked(&name) && remote != local && !git.is_ancestor(&remote, &local) {
@@ -710,8 +752,22 @@ pub fn sync(
         );
     }
 
-    if restack::needs_restack(git, st, &restack::Scope::default(), true)? {
-        match restack::start(repo, st, &restack::Scope::default())? {
+    if !later.is_empty() {
+        println!(
+            "{} {} changed on GitHub, in other lines; `gh dags sync <change>` or \
+             `gh dags sync --all` takes {}",
+            style.dim("not synced:"),
+            later.join(", "),
+            if later.len() == 1 { "it" } else { "them" }
+        );
+    }
+    // Catching up to trunk is what sync is for, in its scope.
+    let line = restack::Scope {
+        only: scope.clone(),
+        no_trunk: false,
+    };
+    if restack::needs_restack(git, st, &line, true)? {
+        match restack::start(repo, st, &line)? {
             Outcome::Done(r) => restacked(r, st, "sync")?,
             Outcome::Conflict {
                 change,
@@ -732,7 +788,7 @@ pub fn sync(
                 ready: false,
                 create: false,
                 take_over: Vec::new(),
-                scope: None,
+                scope: scope.clone(),
             },
             style,
         )?;
@@ -1039,6 +1095,9 @@ pub fn land(
     }
     let n = st.changes[change].pr.unwrap();
     println!("merging #{n} ({change}) and everything below it");
+    // What's left of the change's line once it lands is what sync brings up
+    // to date.
+    let line_before = st.line(change);
     let mut status = gh.merge(n, method)?;
     for _ in 0..100 {
         let MergeStatus::Pending(uuid) = &status else {
@@ -1050,7 +1109,7 @@ pub fn land(
     match status {
         MergeStatus::Merged => {
             println!("merged #{n}");
-            sync(repo, st, gh, delete_merged, style)
+            sync(repo, st, gh, Some(line_before), delete_merged, style)
         }
         MergeStatus::Enqueued => {
             println!("#{n} is in the merge queue; run `gh dags sync` once it lands");

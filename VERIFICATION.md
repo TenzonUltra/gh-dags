@@ -184,7 +184,10 @@ layouts, reorders, fan-in across stacks, and growing spurs. After every
   open GitHub stack with the same PRs, in the same order, on the same base, and
   no stale stacks remain.
 
-After each merge, the full git oracle from §2 runs too.
+After each merge, the full git oracle from §2 runs too. A `land` brings only
+the landed change's line up to date, so the checks after it cover that line;
+the next `submit --all` checks everything again. After `--delete-merged`, a
+landed branch may stay on origin only while an open PR is based on it.
 
 Before half the lands, the fuzz also commits to or amends a branch above the
 landing change after its last push. GitHub's rebase after the merge then meets

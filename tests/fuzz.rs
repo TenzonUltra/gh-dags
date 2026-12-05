@@ -1504,6 +1504,8 @@ impl World {
         let mut gh_before = serde_json::Value::Null;
         let mut prs_before = BTreeMap::new();
         for _ in 0..3 {
+            // land brings only c's line up to date; other lines wait.
+            let line = self.state().line(&c);
             gh_before = self.sb.github();
             prs_before = self
                 .state()
@@ -1519,7 +1521,7 @@ impl World {
             if !ok {
                 self.fail(&format!("land {c} failed:\n{out}"));
             }
-            self.check_github(cov, false, None);
+            self.check_github(cov, false, Some(&line));
             if out.contains("so yours is kept") {
                 cov.kept += 1;
             }
@@ -1569,11 +1571,19 @@ impl World {
     }
 
     /// After `--delete-merged`: every landed branch is gone, here and on
-    /// origin, except that one with commits that didn't land stays here.
+    /// origin, except that one with commits that didn't land stays here, and
+    /// one an open PR is still based on (in a line not synced yet) stays on
+    /// origin.
     fn check_deleted(&self, cov: &mut GithubCoverage) {
+        let gh = self.sb.github();
         for m in &self.m.merged {
             let here = self.has_branch(m);
-            if here != self.unlanded.contains(m) || self.on_origin(m) {
+            let based_on = gh["prs"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|p| p["state"] == "open" && p["base"] == m.as_str());
+            if here != self.unlanded.contains(m) || (self.on_origin(m) && !based_on) {
                 self.fail(&format!(
                     "after --delete-merged, landed {m} is {} here and {} on origin",
                     if here { "still" } else { "gone" },
@@ -1606,7 +1616,7 @@ impl World {
             .git(&["update-ref", &format!("refs/heads/{m}"), &commit]);
         self.unlanded.insert(m.clone());
         self.log.push(format!("committed on landed {m}"));
-        let (ok, out) = self.dags(&["sync", "--delete-merged"]);
+        let (ok, out) = self.dags(&["sync", "--all", "--delete-merged"]);
         if !ok || !out.contains(&format!("kept {m}: it has commits that didn't land")) {
             self.fail(&format!(
                 "sync --delete-merged after a commit on {m}:\n{out}"
