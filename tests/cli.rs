@@ -1772,6 +1772,60 @@ fn submit_pushes_only_the_line_and_only_the_line_can_block_it() {
 }
 
 #[test]
+fn sync_absorbs_every_merge_but_brings_only_its_line_up_to_date() {
+    // Two lines: main ← a1, and main ← x ← y.
+    let sb = Sandbox::new();
+    sb.ok(&["new", "a1"]);
+    sb.commit_file("a1", "a1\n", "a1");
+    sb.git(&["checkout", "-q", "main"]);
+    for c in ["x", "y"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), c);
+    }
+    sb.ok(&["submit", "--all", "--ready"]);
+    let y = sb.tip("y");
+    let y_pr = sb.github()["prs"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|p| p["head"] == "y")
+        .unwrap()["number"]
+        .as_u64()
+        .unwrap();
+
+    // x merges on GitHub, which rebases y onto main.
+    let x_pr = y_pr - 1;
+    let merged = command("gh", &sb.work, sb._tmp.path())
+        .args([
+            "api",
+            "--method",
+            "PUT",
+            &format!("repos/acme/widgets/pulls/{x_pr}/merge-async"),
+        ])
+        .output()
+        .unwrap();
+    assert!(merged.status.success());
+
+    sb.git(&["checkout", "-q", "a1"]);
+    let out = sb.ok(&["sync"]);
+    assert!(out.contains("merged: x"), "{out}");
+    assert!(
+        out.contains("not synced: y changed on GitHub, in other lines"),
+        "{out}"
+    );
+    assert_eq!(sb.tip("y"), y, "y's line waits");
+    let body = sb.github()["prs"][y_pr.to_string()]["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(body.contains(r#""deps":[]"#), "y's record drops x: {body}");
+
+    let out = sb.ok(&["sync", "y"]);
+    assert!(out.contains("took y from origin"), "{out}");
+    assert_eq!(sb.own_commits("origin/main", "y"), ["y"]);
+}
+
+#[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();
     forked(&sb);
