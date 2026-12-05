@@ -180,6 +180,10 @@ parent.
   Wherever gh-dags stops, `--continue` finishes the move or starts that change
   over, and `--abort` puts every branch and worktree back. `--continue` refuses
   a stopped rebase that has a branch checked out other than its own change's.
+- **Borrowed worktrees.** A change not checked out anywhere is rebased in the
+  worktree the restack started in. When that worktree had another branch, a
+  conflict says so and names it: `--continue` and `--abort` check it out
+  there again.
 - **Layout commands restack only what they moved.** `new`, `track`, `link`,
   `unlink`, `move`, and `land --local` restack the changes whose parent they
   changed, and what's stacked on those. Other stacks stay where they are, even

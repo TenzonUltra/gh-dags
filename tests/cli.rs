@@ -1603,6 +1603,41 @@ fn continue_refuses_a_stopped_rebase_left_on_another_branch() {
 }
 
 #[test]
+fn a_conflict_on_a_change_checked_out_nowhere_hands_the_worktree_back() {
+    for abort in [false, true] {
+        // main ← p ← w8 ← w9, with this worktree on w9. w8 edits p's file,
+        // so moving w8 onto an amended p conflicts, and w8 isn't checked out
+        // anywhere, so the conflict stops here.
+        let sb = Sandbox::new();
+        sb.ok(&["new", "p"]);
+        sb.commit_file("p", "p\n", "p");
+        sb.ok(&["new", "w8"]);
+        sb.commit_file("p", "p, w8's\n", "w8");
+        sb.ok(&["new", "w9"]);
+        sb.commit_file("w9", "w9\n", "w9");
+        let wp = sb.worktree("wt-p", "p");
+        fs::write(wp.work.join("p"), "p, amended\n").unwrap();
+        wp.git(&["commit", "-q", "-am", "p", "--amend"]);
+
+        let (ok, out) = sb.dags(&["restack", "w8", "--upstack"]);
+        assert!(!ok && out.contains("conflict in \"w8\""), "{out}");
+        assert!(out.contains("w9 is checked out there again"), "{out}");
+        if abort {
+            sb.ok(&["restack", "--abort"]);
+        } else {
+            fs::write(sb.work.join("p"), "p, w8's, amended\n").unwrap();
+            sb.git(&["add", "p"]);
+            sb.ok(&["restack", "--continue"]);
+            assert_eq!(sb.own_commits("p", "w8"), ["w8"]);
+            assert_eq!(sb.own_commits("w8", "w9"), ["w9"]);
+        }
+        assert_eq!(sb.branch(), "w9", "abort {abort}");
+        assert_eq!(sb.status(), "", "abort {abort}");
+        assert_eq!(wp.branch(), "p");
+    }
+}
+
+#[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();
     forked(&sb);
