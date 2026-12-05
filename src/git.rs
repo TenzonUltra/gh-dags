@@ -85,6 +85,21 @@ pub fn can_replay() -> bool {
 const SUM_IDENT: &str = "gh-dags";
 const SUM_EMAIL: &str = "gh-dags@localhost";
 
+/// For tests: with `GH_DAGS_DIE_AT=k`, exit as an interrupt would instead of
+/// running the k-th git command, so a test can stop gh-dags anywhere.
+fn interrupt_point() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DIE_AT: OnceLock<Option<usize>> = OnceLock::new();
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let die_at = DIE_AT.get_or_init(|| std::env::var("GH_DAGS_DIE_AT").ok()?.parse().ok());
+    if let Some(k) = die_at
+        && CALLS.fetch_add(1, Ordering::SeqCst) + 1 == *k
+    {
+        std::process::exit(130);
+    }
+}
+
 impl Git {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Git { dir: dir.into() }
@@ -96,6 +111,7 @@ impl Git {
         stdin: Option<&str>,
         env: &[(&str, String)],
     ) -> Result<Output> {
+        interrupt_point();
         let mut cmd = Command::new("git");
         cmd.current_dir(&self.dir).args(args);
         for (k, v) in env {
@@ -140,6 +156,7 @@ impl Git {
     /// Run git with the terminal attached, for commands the user may need to
     /// see (rebase conflicts, push progress). Returns whether it succeeded.
     pub fn run_visible(&self, args: &[&str], env: &[(&str, &str)]) -> Result<bool> {
+        interrupt_point();
         let mut cmd = Command::new("git");
         cmd.current_dir(&self.dir).args(args);
         for (k, v) in env {

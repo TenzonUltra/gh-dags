@@ -123,6 +123,17 @@ both, every worktree is on its change with a clean status.
 Every seed runs on both rebase paths: `git replay`, and the `git rebase`
 fallback (forced with `GH_DAGS_NO_REPLAY`). Both are held to the same model.
 
+**Interrupts** (`tests/cli.rs`). `GH_DAGS_DIE_AT=k` makes gh-dags exit, as
+Ctrl-C would, instead of running its k-th git command. A restack that moves a
+three-change stack onto a newer trunk, with one change checked out in another
+worktree, is stopped before each of its git commands in turn, on both rebase
+paths. After each stop, `--continue` (or, when it stopped before starting, a
+new `restack`) has to end exactly where an uninterrupted run does, or, for
+every other k, `--abort` has to put every branch and worktree back. Each path
+stops mid-restack at least 20 times. A separate test leaves a stopped rebase
+with another change's branch checked out (the state from #51), and
+`--continue` has to refuse without moving it.
+
 **Coverage floors.** Each test counts the hard cases (parked changes checked,
 move-downs, reordering hoists, merges, scoped restacks, changes moved under
 clean worktrees, changes held back by dirty ones, conflicts in other
@@ -221,6 +232,7 @@ earlier, put back).
 | A scoped restack checks only ancestry, not copies of the change's commits in its parent (the bug the long run found) | §2 long run (seed 1019), then an end-to-end test | `after gh dags restack c4 --upstack, c4's top commits are ["c6 v3", "c4 v2", "c4 v3"]` |
 | A conflict rebase runs at home, not in the change's worktree | §2, rebase path | restack failed: git won't check out a branch another worktree has |
 | `--abort` moves refs back without their worktrees following | §2 conflicts, after trunk moves were added | `c0's worktree has status "A  main.txt"` |
+| `restack` as of 0.1.3 (rebase with the branch checked out, no record of detached worktrees) | §2 interrupts | `--continue` fails: `the rebase of "a" didn't finish` |
 | `--continue` resumes the rebase in the wrong worktree | §2 conflicts | `--continue` failed |
 
 Two of these needed the checks themselves fixed first:
@@ -254,6 +266,12 @@ Two of these needed the checks themselves fixed first:
   applied. The long fuzz found it once layout commands stopped restacking
   everything (seed 1019). A scoped restack now also holds back a change whose
   parent has copies of its commits (`git rev-list --cherry-mark`).
+- **An interrupted restack could commit onto another change's branch** (#51,
+  from real use). `git rebase --onto <onto> <fork> <change>` records the
+  rebase before it switches to `<change>`, so Ctrl-C in between left a rebase
+  pending on whatever branch the worktree had, and `--continue` picked onto
+  it. The interrupt test first passed vacuously, because its trunk commit
+  wasn't pushed and nothing moved; it now asserts the restack moves the stack.
 - **`--park` was silently ignored** when the deps were already in one line. It
   now says so.
 - **`sync` said nothing** when a merge unparked a change that has no PR yet. It

@@ -173,6 +173,13 @@ parent.
   branch. A journal (`restack.json`) records the queue and every branch's
   original tip. `restack --continue` resumes. `restack --abort` restores every
   ref.
+- **Interrupts.** The rebase picks on a detached HEAD at the change's tip, and
+  the branch moves (with an old-value check) only once it's done, so a rebase
+  stopped part-way never has a branch checked out to commit onto. The journal
+  also records each worktree stepped off its branch while the branch moves.
+  Wherever gh-dags stops, `--continue` finishes the move or starts that change
+  over, and `--abort` puts every branch and worktree back. `--continue` refuses
+  a stopped rebase that has a branch checked out other than its own change's.
 - **Layout commands restack only what they moved.** `new`, `track`, `link`,
   `unlink`, `move`, and `land --local` restack the changes whose parent they
   changed, and what's stacked on those. Other stacks stay where they are, even
