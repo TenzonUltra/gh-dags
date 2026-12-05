@@ -40,6 +40,10 @@ pub struct Change {
     pub pushed: Option<String>,
     /// Creation order; breaks ties so newer work moves, not older.
     pub seq: u64,
+    /// Kept local (work in progress): no PR, never pushed, and never holds
+    /// up a command that pushes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +211,15 @@ impl State {
     }
 
     /// Whether the change's physical ancestry passes through a sum.
+    /// Whether a change stays off GitHub: parked, marked local, or stacked on
+    /// one marked local (its PR would need that one's branch as its base).
+    pub fn stays_local(&self, name: &str) -> bool {
+        self.is_parked(name)
+            || std::iter::once(name.to_string())
+                .chain(self.phys_ancestors(name))
+                .any(|n| self.changes.get(&n).is_some_and(|c| c.local))
+    }
+
     pub fn is_parked(&self, name: &str) -> bool {
         let mut cur = name.to_string();
         // Bounded walk; validate() rejects cycles, this just avoids hanging on one.

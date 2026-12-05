@@ -68,7 +68,7 @@ gh dags sync
 gh dags land <change>
 ```
 
-Also: `view`, `track`, `untrack`, `link`, `unlink`, `move`, `restack`, `switch`,
+Also: `view`, `track`, `untrack`, `local`, `link`, `unlink`, `move`, `restack`, `switch`,
 `up`, `down`, `top`, `bottom`, `trunk`, `completion <fish|zsh|bash>`,
 `import` (rebuild a submitted DAG on another clone), `checkout <pr>`.
 `sync` and `land` take `--delete-merged` to delete landed branches here and

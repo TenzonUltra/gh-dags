@@ -237,6 +237,17 @@ pub fn absorb_merged(st: &mut State, change: &str) -> Result<()> {
     })
 }
 
+/// Keep a change local (no PR, never pushed), or stop. One with a PR has to
+/// have it closed first, so nothing is left behind on GitHub.
+pub fn set_local(st: &mut State, change: &str, local: bool) -> Result<()> {
+    let c = st.change_mut(change)?;
+    if local && let Some(n) = c.pr {
+        bail!("{change} has PR #{n}; close it on GitHub first, then mark {change} local");
+    }
+    c.local = local;
+    Ok(())
+}
+
 /// Stop tracking a change that nothing sits on or depends on.
 pub fn untrack(st: &mut State, change: &str) -> Result<()> {
     st.change(change)?;

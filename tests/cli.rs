@@ -1826,6 +1826,51 @@ fn sync_absorbs_every_merge_but_brings_only_its_line_up_to_date() {
 }
 
 #[test]
+fn a_local_change_gets_no_pr_and_holds_nothing_up() {
+    // main ← a ← b ← w, with w work in progress.
+    let sb = Sandbox::new();
+    for c in ["a", "b", "w"] {
+        sb.ok(&["new", c]);
+        sb.commit_file(c, &format!("{c}\n"), c);
+    }
+    let out = sb.ok(&["local", "w"]);
+    assert!(out.contains("w stays local"), "{out}");
+    sb.git(&["checkout", "-q", "a"]);
+    let out = sb.ok(&["submit"]);
+    assert!(
+        out.contains("pushed a, b") && out.contains("kept w local"),
+        "{out}"
+    );
+    assert!(sb.git(&["ls-remote", "origin", "refs/heads/w"]).is_empty());
+    assert!(sb.ok(&["view"]).contains("local"));
+
+    // w's worktree is dirty and a is amended, so w can't follow: the submit
+    // goes ahead without it.
+    let ww = sb.worktree("wt-w", "w");
+    fs::write(ww.work.join("w"), "wip\n").unwrap();
+    sb.commit_file("a", "a2\n", "a2");
+    let out = sb.ok(&["submit"]);
+    assert!(
+        out.contains("restacked b") && out.contains("skipped w"),
+        "{out}"
+    );
+    assert_eq!(sb.tip("b"), sb.tip("origin/b"));
+
+    let (ok, out) = sb.dags(&["land", "w"]);
+    assert!(
+        !ok && out.contains("w is local; `gh dags local w --off` first"),
+        "{out}"
+    );
+    let (ok, out) = sb.dags(&["local", "a"]);
+    assert!(!ok && out.contains("a has PR #1"), "{out}");
+
+    fs::write(ww.work.join("w"), "w\n").unwrap();
+    sb.ok(&["local", "w", "--off"]);
+    let out = sb.ok(&["submit"]);
+    assert!(out.contains("opened #3 w → b"), "{out}");
+}
+
+#[test]
 fn completion_offers_names_from_the_repo() {
     let sb = Sandbox::new();
     forked(&sb);
