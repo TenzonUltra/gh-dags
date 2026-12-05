@@ -196,6 +196,14 @@ and isn't pushed (#50): 1 by default, 3 in the long run, and every run needs
 one. The checks after every command (each change's top commits are its own,
 and its fork is right under them) catch a fork that reaches too far back.
 
+Before half the submits, the fuzz first submits one change's line (or with
+`--upstack` or `--downstack`). Then every change in scope has to match GitHub
+(remote tip, PR, base, annotation, and the GitHub stack when its whole layout
+stack is in scope), and nothing outside the scope may have moved, here or on
+origin. A submit refused because it would take apart a GitHub stack with PRs
+outside the scope must not have pushed anything. 58 scoped submits checked
+and 4 refused in the long run. The rest of the run uses `submit --all`.
+
 Half the lands pass `--delete-merged`, preferring one that leaves a spur PR
 based on a branch that lands, so `sync` has to retarget that PR before the
 branch goes. After each, every landed branch has to be gone here and on
@@ -295,6 +303,11 @@ Two of these needed the checks themselves fixed first:
   outside the scope, so `c1` was replayed onto its own older commits and
   conflicted. The long fuzz found it (seed 1025) once scoped restacks changed
   its path. The check now runs right before every replay.
+- **Scoped submits had to keep whole GitHub stacks in mind.** The long fuzz
+  found three ways a submit of part of the graph went wrong before it was
+  right: `--upstack` opened a PR on a base it hadn't pushed; a stack only
+  partly in scope got PRs appended on top of stale bases (`#7 must be based on
+  c7, not main`); and rebuilding a stack took apart PRs outside the scope.
 - **`--park` was silently ignored** when the deps were already in one line. It
   now says so.
 - **`sync` said nothing** when a merge unparked a change that has no PR yet. It

@@ -245,8 +245,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         words: Vec<String>,
     },
-    /// Push changes and make PRs and GitHub stacks match the layout
+    /// Push the current change's line, and make its PRs and GitHub stacks
+    /// match the layout
     Submit {
+        #[command(flatten)]
+        reach: Reach,
         /// Open new PRs ready for review instead of as drafts
         #[arg(long)]
         ready: bool,
@@ -423,9 +426,27 @@ pub fn run() -> Result<()> {
             let target = (target != st.trunk).then_some(target);
             go(&repo, &st, Nav { target, note: None }, dest)
         }
-        Cmd::Submit { ready, take_over } => with_github(&repo, |st, gh| {
+        Cmd::Submit {
+            reach,
+            ready,
+            take_over,
+        } => with_github(&repo, |st, gh| {
             for c in &take_over {
                 st.change(c)?;
+            }
+            // A PR needs its base on GitHub, so what the changes sit on comes
+            // along: --upstack is the whole line here.
+            let scope = reach.scope(&repo, st)?.map(|only| {
+                let mut all = only.clone();
+                for c in &only {
+                    all.extend(st.phys_ancestors(c));
+                }
+                all
+            });
+            if let Some(only) = &scope
+                && let Some(c) = take_over.iter().find(|c| !only.contains(*c))
+            {
+                bail!("{c} isn't in what this submits; pass `gh dags submit {c}` or --all");
             }
             submit::submit(
                 &repo,
@@ -435,6 +456,7 @@ pub fn run() -> Result<()> {
                     ready,
                     create: true,
                     take_over,
+                    scope,
                 },
                 &style,
             )

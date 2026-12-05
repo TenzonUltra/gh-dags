@@ -124,6 +124,8 @@ struct World {
     /// Rolls for changing a change with others on it before a land, apart
     /// from `rng` for the same reason.
     inner: Rng,
+    /// Rolls for scoped submits, apart from `rng` for the same reason.
+    scopes: Rng,
 }
 
 impl World {
@@ -149,6 +151,7 @@ impl World {
             unlanded: BTreeSet::new(),
             deletes: Rng(seed ^ 0xd1b5_4a32_d192_ed03),
             inner: Rng(seed ^ 0x8cb9_2ba7_2f3d_8dd7),
+            scopes: Rng(seed ^ 0x5851_f42d_4c95_7f2d),
         }
     }
 
@@ -1111,6 +1114,10 @@ struct GithubCoverage {
     /// because they had commits that didn't land.
     deleted: usize,
     kept_unlanded: usize,
+    /// Scoped submits checked, and ones refused because they'd rebuild a
+    /// GitHub stack with PRs outside the scope.
+    scoped: usize,
+    scoped_refused: usize,
     /// Changes with others on them, changed and restacked here (not pushed)
     /// before a land, so sync meets GitHub's rebases of what's on them.
     restacked_above: usize,
@@ -1131,7 +1138,15 @@ impl World {
     /// GitHub agrees with the layout, and no PR was ever implicitly merged.
     /// `strict` (after `submit`): every submittable change has a PR. After
     /// `sync`, a change that just unparked may not have one yet.
-    fn check_github(&self, cov: &mut GithubCoverage, strict: bool) {
+    /// With `scope`, only what's in it (and the stacks holding it): what a
+    /// scoped submit has to get right.
+    fn check_github(
+        &self,
+        cov: &mut GithubCoverage,
+        strict: bool,
+        scope: Option<&BTreeSet<String>>,
+    ) {
+        let covers = |n: &String| scope.is_none_or(|s| s.contains(n));
         let gh = self.sb.github();
         let st = self.state();
         if let Some(prs) = gh.get("implicitly_merged") {
@@ -1143,8 +1158,9 @@ impl World {
             self.fail(&format!("deleting a branch closed {prs}"));
         }
         let mut layout_stacks: Vec<(String, Vec<u64>)> = Vec::new();
+        // A stack only partly in scope stays as it was on GitHub.
         for s in &st.stacks {
-            if st.is_parked(&s.changes[0]) {
+            if st.is_parked(&s.changes[0]) || !s.changes.iter().all(covers) {
                 continue;
             }
             // Like submit: a stack on GitHub runs up to the first change without a PR.
@@ -1152,7 +1168,7 @@ impl World {
             layout_stacks.push((Self::base_branch(&st, &s.changes[0]), prs));
         }
         for (name, c) in &st.changes {
-            if st.is_parked(name) {
+            if st.is_parked(name) || !covers(name) {
                 continue;
             }
             let remote = self
@@ -1216,11 +1232,70 @@ impl World {
                 cov.spur_stacks += 1;
             }
         }
-        for (base, prs) in &open {
+        for (base, prs) in open.iter().filter(|_| scope.is_none()) {
             if !prs.is_empty() && !layout_stacks.contains(&(base.clone(), prs.clone())) {
                 self.fail(&format!("GitHub has a stale stack {prs:?} on {base}"));
             }
         }
+    }
+
+    /// `submit <c>` for its line, or with `--upstack` or `--downstack`: what's
+    /// in the scope matches GitHub, and nothing outside it moved, here or on
+    /// origin.
+    fn submit_scoped(&mut self, cov: &mut GithubCoverage) {
+        let st = self.state();
+        let names: Vec<String> = st.changes.keys().cloned().collect();
+        let Some(c) = self.scopes.pick(&names).cloned() else {
+            return;
+        };
+        // --upstack brings what the change sits on too: its PR needs it.
+        let (scope, flag): (BTreeSet<String>, &str) = match self.scopes.below(3) {
+            0 => (st.line(&c), "--upstack"),
+            1 => {
+                let mut s = st.phys_ancestors(&c);
+                s.insert(c.clone());
+                (s, "--downstack")
+            }
+            _ => (st.line(&c), ""),
+        };
+        let remote = |w: &World| -> BTreeMap<String, String> {
+            names
+                .iter()
+                .map(|n| {
+                    let r =
+                        w.sb.git(&["ls-remote", "origin", &format!("refs/heads/{n}")]);
+                    (n.clone(), r)
+                })
+                .collect()
+        };
+        let (here, there) = (self.tips(&st), remote(self));
+        let mut args = vec!["submit", c.as_str()];
+        if !flag.is_empty() {
+            args.push(flag);
+        }
+        let (ok, out) = self.dags(&args);
+        // A reorder that rebuilds a GitHub stack with PRs outside the scope
+        // has to be submitted together. Then it may have restacked the scope
+        // here, but pushed nothing.
+        let refused = !ok && out.contains("submit them together");
+        if !ok && !refused {
+            self.fail(&format!("{args:?} failed:\n{out}"));
+        }
+        let (here_now, there_now) = (self.tips(&st), remote(self));
+        for n in &names {
+            let outside = !scope.contains(n);
+            if (outside && here_now[n] != here[n])
+                || ((outside || refused) && there_now[n] != there[n])
+            {
+                self.fail(&format!("{n} moved though it's outside {args:?}"));
+            }
+        }
+        if refused {
+            cov.scoped_refused += 1;
+            return;
+        }
+        self.check_github(cov, false, Some(&scope));
+        cov.scoped += 1;
     }
 
     fn insert_under(&mut self) {
@@ -1312,7 +1387,7 @@ impl World {
                 return;
             }
             self.commit(&name);
-            let (ok, out) = self.dags(&["submit"]);
+            let (ok, out) = self.dags(&["submit", "--all"]);
             if !ok {
                 self.fail(&format!("submit failed:\n{out}"));
             }
@@ -1366,7 +1441,7 @@ impl World {
         // change made above.
         if both_sides {
             self.dags(&["land", &c, "--local"]);
-            let (ok, out) = self.dags(&["submit"]);
+            let (ok, out) = self.dags(&["submit", "--all"]);
             if !ok {
                 self.fail(&format!("submit failed:\n{out}"));
             }
@@ -1444,7 +1519,7 @@ impl World {
             if !ok {
                 self.fail(&format!("land {c} failed:\n{out}"));
             }
-            self.check_github(cov, false);
+            self.check_github(cov, false, None);
             if out.contains("so yours is kept") {
                 cov.kept += 1;
             }
@@ -1537,7 +1612,7 @@ impl World {
                 "sync --delete-merged after a commit on {m}:\n{out}"
             ));
         }
-        self.check_github(cov, false);
+        self.check_github(cov, false, None);
         self.check_deleted(cov);
     }
 }
@@ -1592,7 +1667,10 @@ fn github_case(seed: u64, rounds: usize) -> GithubCoverage {
                 w.dags(&["land", &c, "--local"]);
             }
         }
-        let (ok, out) = w.dags(&["submit"]);
+        if w.scopes.below(2) == 0 {
+            w.submit_scoped(&mut cov);
+        }
+        let (ok, out) = w.dags(&["submit", "--all"]);
         if !ok {
             w.fail(&format!("submit failed:\n{out}"));
         }
@@ -1600,7 +1678,7 @@ fn github_case(seed: u64, rounds: usize) -> GithubCoverage {
         if out.contains("dissolved") {
             cov.rebuilt += 1;
         }
-        w.check_github(&mut cov, true);
+        w.check_github(&mut cov, true, None);
         if w.rng.below(2) == 0 {
             w.land_for_real(&mut cov);
         }
@@ -1638,6 +1716,8 @@ fn github(seeds: Vec<u64>, rounds: usize) {
         t.kept_unlanded += c.kept_unlanded;
         t.based_on_deleted += c.based_on_deleted;
         t.restacked_above += c.restacked_above;
+        t.scoped += c.scoped;
+        t.scoped_refused += c.scoped_refused;
         t
     });
     eprintln!("github coverage: {total:?}");
@@ -1648,7 +1728,7 @@ fn github(seeds: Vec<u64>, rounds: usize) {
         );
         assert!(total.inserted >= 1 && total.kept >= 1, "{total:?}");
         assert!(total.deleted >= 1 && total.kept_unlanded >= 1, "{total:?}");
-        assert!(total.restacked_above >= 1, "{total:?}");
+        assert!(total.restacked_above >= 1 && total.scoped >= 1, "{total:?}");
     }
 }
 
