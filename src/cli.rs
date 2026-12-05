@@ -184,7 +184,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Rebase changes onto their parents (all of them, unless scoped)
+    /// Rebase the current change's line onto its parents (--all for every change)
     #[command(alias = "rebase")]
     Restack {
         #[command(flatten)]
